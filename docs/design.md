@@ -130,4 +130,7 @@ The unit tests run without chrony: `internal/chrony/testdata` holds synthetic `c
 chrony 4.6) and a measurements log; the monitor and API tests use fakes for the network, the process and chronyc.
 The CI job `smoke` (`scripts/smoke.sh`) starts the binary against the real chronyd of the runner: rendered config
 accepted, client-only start, server on the runner's own address (mode `existing`), a probe against it, back to
-client-only, clean shutdown.
+client-only, clean shutdown. The job removes Ubuntu's AppArmor profile for `/usr/sbin/chronyd` first: it only allows
+chrony's standard paths, so chronyd could not read a config in a temp directory. Inside the image chronyd runs under
+the container's profile and is not affected; running the binary directly on an Ubuntu host would need the same step
+or the data directory below `/var/lib/chrony`.

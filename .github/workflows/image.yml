@@ -38,6 +38,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends chrony iputils-arping ndisc6 jq
       # The runner's own time service must not hold port 123 or the clock.
       - run: sudo systemctl disable --now chrony systemd-timesyncd || true
+      # Ubuntu confines /usr/sbin/chronyd with an AppArmor profile that only allows chrony's own
+      # paths (/etc/chrony, /var/lib/chrony, /run/chrony), so it cannot read the config the test
+      # writes to a temp directory. In the image chronyd runs under the container's profile.
+      - run: |
+          sudo aa-status | grep -i chrony || true
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.chronyd || true
       - run: CGO_ENABLED=0 go build -o pk95time .
       - run: sudo ./scripts/smoke.sh ./pk95time
 
