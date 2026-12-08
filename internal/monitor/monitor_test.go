@@ -1,0 +1,492 @@
+package monitor
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"pk95time/internal/chrony"
+	"pk95time/internal/config"
+	"pk95time/internal/netcfg"
+	"pk95time/internal/store"
+)
+
+// ---------------------------------------------------------------- fakes
+
+type fakeNet struct {
+	mu        sync.Mutex
+	info      netcfg.Info
+	present   map[netip.Addr]bool
+	listening map[netip.Addr]bool
+	conflict  map[netip.Addr]bool
+	portFree  bool
+	ensured   []netip.Addr
+	removed   []netip.Addr
+}
+
+func newFakeNet() *fakeNet {
+	return &fakeNet{
+		info: netcfg.Info{Interface: "eth0", Own4: netip.MustParsePrefix("192.0.2.10/24"),
+			Subnet4: netip.MustParsePrefix("192.0.2.0/24"), Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:5:1::/64")},
+			HostIPs: []netip.Addr{netip.MustParseAddr("192.0.2.10")}},
+		present: map[netip.Addr]bool{}, listening: map[netip.Addr]bool{}, conflict: map[netip.Addr]bool{},
+	}
+}
+
+func (f *fakeNet) Info() (netcfg.Info, error) { return f.info, nil }
+func (f *fakeNet) Defaults(_ context.Context, defaultIP string, _ []netip.Addr, _ bool) netcfg.Defaults {
+	return netcfg.Defaults{Interface: "eth0", IPv4: defaultIP}
+}
+func (f *fakeNet) Check(_ context.Context, ip, _ string, _ []netip.Addr) netcfg.CheckResult {
+	return netcfg.CheckResult{IP: ip, OK: true}
+}
+func (f *fakeNet) Conflict(_ context.Context, _ string, a netip.Addr) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.conflict[a] {
+		return "bc:24:11:00:00:01", true
+	}
+	return "", false
+}
+func (f *fakeNet) Present(a netip.Addr) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.present[a]
+}
+func (f *fakeNet) Ensure(_ context.Context, _ string, a netip.Addr, _ int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ensured = append(f.ensured, a)
+	f.present[a] = true
+	return nil
+}
+func (f *fakeNet) Remove(_ context.Context, _ string, a netip.Addr, _ int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, a)
+	delete(f.present, a)
+	return nil
+}
+func (f *fakeNet) Listening(a netip.Addr) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listening[a]
+}
+func (f *fakeNet) PortFree(netip.Addr) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.portFree, nil
+}
+
+type fakeProc struct {
+	m        *Monitor
+	state    string
+	bind     chrony.BindState
+	restarts int
+}
+
+func (p *fakeProc) Start() error  { p.state = "running"; return p.m.Prepare() }
+func (p *fakeProc) Stop(s string) { p.state = s }
+func (p *fakeProc) Restart() error {
+	p.restarts++
+	p.state = "running"
+	p.bind = chrony.BindState{Errors: map[string]string{}}
+	return p.m.Prepare()
+}
+func (p *fakeProc) Snapshot() (chrony.ProcState, chrony.BindState) {
+	return chrony.ProcState{State: p.state, Version: "4.6.1"}, p.bind
+}
+func (p *fakeProc) MarkReady() {}
+
+type fakeRunner struct {
+	mu  sync.Mutex
+	out map[string][]byte
+}
+
+func (f *fakeRunner) Run(_ context.Context, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := strings.Join(args, " ")
+	if strings.HasPrefix(k, "-m ") || k == "reload sources" {
+		return []byte("200 OK\n"), nil
+	}
+	out, ok := f.out[k]
+	if !ok {
+		return nil, fmt.Errorf("506 Cannot talk to daemon")
+	}
+	return out, nil
+}
+
+func (f *fakeRunner) set(k string, v []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.out[k] = v
+}
+
+type sent struct{ typ, title string }
+
+type recorder struct {
+	mu  sync.Mutex
+	evs []sent
+}
+
+func (r *recorder) Send(typ, title, _ string, _ map[string]any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.evs = append(r.evs, sent{typ, title})
+}
+
+func (r *recorder) count(typ string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, e := range r.evs {
+		if e.typ == typ {
+			n++
+		}
+	}
+	return n
+}
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "chrony", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+type harness struct {
+	m      *Monitor
+	net    *fakeNet
+	proc   *fakeProc
+	runner *fakeRunner
+	ev     *recorder
+	st     *store.Store
+	now    time.Time
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h := &harness{net: newFakeNet(), ev: &recorder{}, st: st, now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	h.runner = &fakeRunner{out: map[string][]byte{
+		"tracking":    fixture(t, "tracking_synced.csv"),
+		"sources":     fixture(t, "sources.csv"),
+		"-N sources":  fixture(t, "sources_names.csv"),
+		"sourcestats": fixture(t, "sourcestats.csv"),
+		"authdata":    fixture(t, "authdata.csv"),
+		"clients -r":  fixture(t, "clients.csv"),
+	}}
+	m, err := New(Options{Store: st, Net: h.net, Chrony: chrony.Client{R: h.runner},
+		Paths: chrony.NewPaths(dir, filepath.Join(dir, "run")), Events: h.ev,
+		Now: func() time.Time { return h.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.m = m
+	h.proc = &fakeProc{m: m, state: "running", bind: chrony.BindState{Errors: map[string]string{}}}
+	m.SetProc(h.proc)
+	return h
+}
+
+func (h *harness) setup(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	if err := h.m.SetNetwork(ctx, config.Network{IPMode: "managed", IPv4: "192.0.2.123"}); err != nil {
+		t.Fatal(err)
+	}
+	h.net.listening[netip.MustParseAddr("192.0.2.123")] = true
+}
+
+func (h *harness) poll(d time.Duration) Status {
+	h.now = h.now.Add(d)
+	h.m.Poll(context.Background())
+	return h.m.Status()
+}
+
+// ---------------------------------------------------------------- tests
+
+func TestSeedsDefaultSources(t *testing.T) {
+	h := newHarness(t)
+	srcs := h.m.Sources()
+	if len(srcs) != 2 || srcs[0].Preset != "pool-de" || srcs[1].Preset != "ptb" || srcs[0].MaxSources != 4 {
+		t.Fatalf("sources = %+v", srcs)
+	}
+	// A second start does not seed again.
+	m2, err := New(Options{Store: h.st, Net: h.net, Chrony: chrony.Client{R: h.runner}, Paths: h.m.o.Paths,
+		Now: func() time.Time { return h.now }})
+	if err != nil || len(m2.Sources()) != 2 {
+		t.Fatalf("second start: %v %d", err, len(m2.Sources()))
+	}
+}
+
+func TestUnconfiguredIsClientOnly(t *testing.T) {
+	h := newHarness(t)
+	if err := h.m.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	conf, _ := os.ReadFile(h.m.o.Paths.Conf)
+	if !strings.Contains(string(conf), "port 0\n") {
+		t.Fatalf("conf:\n%s", conf)
+	}
+	st := h.poll(time.Second)
+	if st.Server.State != "unconfigured" || st.Sync.State != "synced" || st.Sync.Reference != "ptbtime1.ptb.de" {
+		t.Fatalf("status = %+v / %+v", st.Server, st.Sync)
+	}
+	src, _ := os.ReadFile(filepath.Join(h.m.o.Paths.SourcesDir(), chrony.SourceFile))
+	if !strings.Contains(string(src), "pool de.pool.ntp.org") || !strings.Contains(string(src), "server ptbtime1.ptb.de") {
+		t.Fatalf("sources file:\n%s", src)
+	}
+}
+
+func TestServingStatus(t *testing.T) {
+	h := newHarness(t)
+	h.setup(t)
+	if len(h.net.ensured) == 0 || h.proc.restarts != 1 {
+		t.Fatalf("ensured %v restarts %d", h.net.ensured, h.proc.restarts)
+	}
+	conf, _ := os.ReadFile(h.m.o.Paths.Conf)
+	if !strings.Contains(string(conf), "bindaddress 192.0.2.123\n") || !strings.Contains(string(conf), "port 123\n") {
+		t.Fatalf("conf:\n%s", conf)
+	}
+	st := h.poll(time.Second)
+	if st.Server.State != "serving" || !st.Server.IPv4.Listening || !st.Server.IPv4.Present || st.Server.IPv6 != nil {
+		t.Fatalf("server = %+v %+v", st.Server, st.Server.IPv4)
+	}
+	s := st.Sync
+	if s.State != "synced" || !s.Synchronized || s.Stratum != 2 || s.OffsetMS != 0.412 || s.ReferenceIP != "198.51.100.17" ||
+		s.LastSyncAt != 1765191540123 || s.Leap != "normal" {
+		t.Fatalf("sync = %+v", s)
+	}
+	if len(st.Sources) != 2 {
+		t.Fatalf("sources = %+v", st.Sources)
+	}
+	pool, ptb := st.Sources[0], st.Sources[1]
+	if ptb.State != "ok" || len(ptb.Servers) != 2 || ptb.Servers[0].State != "selected" ||
+		ptb.Servers[0].OffsetMS != 0.218 || ptb.Servers[0].Samples != 12 || *ptb.Servers[0].LastRxS != 33 {
+		t.Fatalf("ptb = %+v", ptb)
+	}
+	if pool.State != "ok" || len(pool.Servers) != 2 || pool.Servers[0].NTS == nil || pool.Servers[0].NTS.Cookies != 8 ||
+		pool.Servers[1].LastRxS != nil || pool.Servers[1].State != "unreachable" {
+		t.Fatalf("pool = %+v", pool)
+	}
+	if len(st.Warnings) != 0 {
+		t.Fatalf("warnings = %+v", st.Warnings)
+	}
+	// Clients were recorded on the minute tick.
+	cl, err := h.st.ListClients(h.now.UnixMilli(), 24*3600*1000)
+	if err != nil || len(cl) != 2 {
+		t.Fatalf("clients = %+v %v", cl, err)
+	}
+}
+
+func TestPortInUseAndRecovery(t *testing.T) {
+	h := newHarness(t)
+	h.setup(t)
+	h.poll(time.Second)
+	// chronyd could not open any server socket and exited.
+	h.m.OnExit(chrony.BindState{Fatal: true, Errors: map[string]string{"192.0.2.123": "x"}})
+	if err := h.m.Prepare(); err != nil { // the supervisor's restart
+		t.Fatal(err)
+	}
+	conf, _ := os.ReadFile(h.m.o.Paths.Conf)
+	if !strings.Contains(string(conf), "port 0\n") {
+		t.Fatalf("not client only after the bind failure:\n%s", conf)
+	}
+	st := h.poll(10 * time.Second)
+	if st.Server.State != "port_in_use" || st.Server.IPv4.Error != "Port 123 auf 192.0.2.123 ist belegt." {
+		t.Fatalf("server = %+v %+v", st.Server, st.Server.IPv4)
+	}
+	if st.Sync.State != "synced" {
+		t.Fatal("sync must go on while the port is taken")
+	}
+	h.poll(10 * time.Second)
+	if h.ev.count("time.port_in_use") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+	if len(st.Warnings) == 0 || st.Warnings[0].Code != "port_in_use" {
+		t.Fatalf("warnings = %+v", st.Warnings)
+	}
+
+	// Still held for a few minutes: checked every minute, no restart.
+	restarts := h.proc.restarts
+	for range 3 {
+		h.poll(61 * time.Second)
+	}
+	if h.proc.restarts != restarts {
+		t.Fatalf("restarted while the port is held (%d)", h.proc.restarts)
+	}
+
+	// The probe says free, but chronyd still cannot bind (nothing listens after the restart).
+	h.net.portFree = true
+	h.net.mu.Lock()
+	h.net.listening[netip.MustParseAddr("192.0.2.123")] = false
+	h.net.mu.Unlock()
+	h.poll(61 * time.Second)
+	if h.proc.restarts != restarts+1 {
+		t.Fatalf("no restart (%d)", h.proc.restarts)
+	}
+
+	// chronyd exits fatally again: the next restart waits 2 minutes.
+	h.m.OnExit(chrony.BindState{Fatal: true, Errors: map[string]string{"192.0.2.123": "x"}})
+	if err := h.m.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	h.poll(61 * time.Second)
+	if h.proc.restarts != restarts+1 {
+		t.Fatalf("restarted again too early (%d)", h.proc.restarts)
+	}
+	h.net.mu.Lock()
+	h.net.listening[netip.MustParseAddr("192.0.2.123")] = true
+	h.net.mu.Unlock()
+	h.poll(61 * time.Second)
+	if h.proc.restarts != restarts+2 {
+		t.Fatalf("no second restart (%d)", h.proc.restarts)
+	}
+	st = h.poll(10 * time.Second)
+	if st.Server.State != "serving" || h.ev.count("time.serving") != 1 {
+		t.Fatalf("server = %+v, events %+v", st.Server, h.ev.evs)
+	}
+}
+
+func TestUnsyncedAndSyncedEvents(t *testing.T) {
+	h := newHarness(t)
+	h.runner.set("tracking", fixture(t, "tracking_unsynced.csv"))
+	st := h.poll(time.Minute)
+	if st.Sync.State != "starting" || h.ev.count("time.unsynced") != 0 {
+		t.Fatalf("sync = %+v", st.Sync)
+	}
+	st = h.poll(5 * time.Minute)
+	if st.Sync.State != "unsynced" || h.ev.count("time.unsynced") != 0 {
+		t.Fatalf("too early: %+v %+v", st.Sync, h.ev.evs)
+	}
+	h.poll(4 * time.Minute) // 10 minutes after the start
+	if h.ev.count("time.unsynced") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+	h.poll(time.Minute)
+	if h.ev.count("time.unsynced") != 1 {
+		t.Fatal("sent twice")
+	}
+	h.runner.set("tracking", fixture(t, "tracking_synced.csv"))
+	h.poll(time.Minute)
+	if h.ev.count("time.synced") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+}
+
+func TestLocalState(t *testing.T) {
+	h := newHarness(t)
+	h.runner.set("tracking", fixture(t, "tracking_local.csv"))
+	st := h.poll(6 * time.Minute)
+	if st.Sync.State != "local" || st.Sync.Reference != "Lokale Uhr" {
+		t.Fatalf("sync = %+v", st.Sync)
+	}
+	found := false
+	for _, w := range st.Warnings {
+		found = found || w.Code == "local"
+	}
+	if !found {
+		t.Fatalf("warnings = %+v", st.Warnings)
+	}
+}
+
+func TestSourceUnreachableEvents(t *testing.T) {
+	h := newHarness(t)
+	// The pool's servers do not answer.
+	down := func(b []byte) []byte {
+		return []byte(strings.Replace(string(b), ",17,12,", ",0,4294967295,", 1))
+	}
+	h.runner.set("sources", down(fixture(t, "sources.csv")))
+	h.runner.set("-N sources", down(fixture(t, "sources_names.csv")))
+	st := h.poll(time.Second)
+	if st.Sources[0].State != "pending" {
+		t.Fatalf("pool = %+v", st.Sources[0])
+	}
+	st = h.poll(6 * time.Minute)
+	if st.Sources[0].State != "unreachable" || h.ev.count("time.source_unreachable") != 0 {
+		t.Fatalf("pool = %+v", st.Sources[0])
+	}
+	h.poll(25 * time.Minute)
+	if h.ev.count("time.source_unreachable") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+	h.runner.set("sources", fixture(t, "sources.csv"))
+	h.runner.set("-N sources", fixture(t, "sources_names.csv"))
+	h.poll(time.Minute)
+	if h.ev.count("time.source_reachable") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+}
+
+func TestOffsetHighEvent(t *testing.T) {
+	h := newHarness(t)
+	high := strings.Replace(string(fixture(t, "tracking_synced.csv")), "-0.000412000", "-0.250000000", 1)
+	h.runner.set("tracking", []byte(high))
+	for i := 0; i < 3; i++ {
+		h.poll(time.Minute)
+	}
+	if h.ev.count("time.offset_high") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+	h.runner.set("tracking", fixture(t, "tracking_synced.csv"))
+	h.poll(time.Minute)
+	if h.ev.count("time.offset_ok") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+}
+
+func TestIPConflict(t *testing.T) {
+	h := newHarness(t)
+	h.setup(t)
+	h.net.conflict[netip.MustParseAddr("192.0.2.123")] = true
+	st := h.poll(time.Second)
+	if st.Server.State != "ip_conflict" || h.ev.count("time.ip_conflict") != 1 {
+		t.Fatalf("server = %+v, events %+v", st.Server, h.ev.evs)
+	}
+	if len(h.net.removed) == 0 {
+		t.Fatal("conflicting address not removed")
+	}
+	conf, _ := os.ReadFile(h.m.o.Paths.Conf)
+	if !strings.Contains(string(conf), "port 0\n") {
+		t.Fatalf("still serving on a conflicting address:\n%s", conf)
+	}
+}
+
+func TestExistingMissingAddress(t *testing.T) {
+	h := newHarness(t)
+	if err := h.m.SetNetwork(context.Background(), config.Network{IPMode: "existing", IPv4: "192.0.2.124"}); err != nil {
+		t.Fatal(err)
+	}
+	st := h.poll(time.Second)
+	if st.Server.State != "ip_missing" || st.Server.Message != "Die Adresse 192.0.2.124 ist im LXC nicht vorhanden." {
+		t.Fatalf("server = %+v", st.Server)
+	}
+	if len(h.net.ensured) != 0 {
+		t.Fatal("existing mode must not add addresses")
+	}
+}
+
+func TestStatsSamples(t *testing.T) {
+	h := newHarness(t)
+	for i := 0; i < 3; i++ {
+		h.poll(time.Minute)
+	}
+	off, _, err := h.st.Stats(h.now.UnixMilli(), store.Ranges["24h"])
+	if err != nil || len(off) == 0 || off[0].OffsetMS != 0.412 || off[0].State != "synced" {
+		t.Fatalf("offset = %+v %v", off, err)
+	}
+}

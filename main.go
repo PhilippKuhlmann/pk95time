@@ -1,0 +1,149 @@
+// PK95 Time is an NTP server for the LAN: chrony in a container, configured through a JSON API
+// for PK95 Core (docs/design.md, docs/api.md).
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"pk95time/internal/api"
+	"pk95time/internal/chrony"
+	"pk95time/internal/config"
+	"pk95time/internal/events"
+	"pk95time/internal/monitor"
+	"pk95time/internal/netcfg"
+	"pk95time/internal/store"
+)
+
+// version is set at build time (-ldflags "-X main.version=1.2.3").
+var version = "1.0.0"
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	if err := run(); err != nil {
+		slog.Error("stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+// chronyUser returns chronyd's user and a chown function for its directories. Without the
+// user (e.g. in tests) chronyd keeps its compiled-in default and nothing is chowned.
+func chronyUser() (string, func(string) error) {
+	name := os.Getenv("PK95TIME_CHRONY_USER")
+	if name == "" {
+		name = "_chrony"
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		slog.Warn("chrony user not found, directories stay as they are", "user", name)
+		return "", nil
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	return name, func(path string) error { return os.Chown(path, uid, gid) }
+}
+
+func run() error {
+	env := config.FromEnv()
+	if err := os.MkdirAll(env.DataDir, 0o711); err != nil {
+		return err
+	}
+	// chronyd runs as its own user and must reach data/chrony (drift file, dumps, NTS keys):
+	// search permission only, the directory stays unlistable.
+	if fi, err := os.Stat(env.DataDir); err == nil && fi.Mode().Perm()&0o001 == 0 {
+		if err := os.Chmod(env.DataDir, fi.Mode().Perm()|0o001); err != nil {
+			return err
+		}
+	}
+	st, err := store.Open(filepath.Join(env.DataDir, "pk95time.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	token := env.Token
+	if env.CoreMode {
+		token = env.CoreToken
+	}
+	if len(token) < 32 {
+		slog.Warn("no API token of at least 32 characters: only /core/health answers", "core_mode", env.CoreMode)
+	}
+
+	var emitter events.Emitter = events.Log{}
+	var sender *events.Sender
+	if env.CoreMode && env.CoreURL != "" {
+		sender = events.NewSender(env.CoreURL, env.CoreToken)
+		emitter = sender
+	}
+
+	paths := chrony.NewPaths(env.DataDir, env.RunDir)
+	chronyUserName, chown := chronyUser()
+	leap := ""
+	if _, err := os.Stat(chrony.LeapSecList); err == nil {
+		leap = chrony.LeapSecList
+	}
+	cc := chrony.Client{R: chrony.Chronyc{Bin: env.Chronyc, Socket: paths.Socket()}}
+	mon, err := monitor.New(monitor.Options{
+		Store: st, Net: netcfg.NewSystem(), Chrony: cc, Paths: paths, Events: emitter,
+		DefaultIP: env.DefaultIP, LeapList: leap, Chown: chown,
+	})
+	if err != nil {
+		return err
+	}
+	sup := &chrony.Supervisor{Bin: env.Chronyd, User: chronyUserName, Conf: paths.Conf,
+		Prepare: mon.Prepare, OnExit: mon.OnExit}
+	mon.SetProc(sup)
+
+	tmp := filepath.Join(env.RunDir, "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		return err
+	}
+	prober := chrony.Prober{Bin: env.Chronyd, User: chronyUserName, TempDir: tmp, Chown: chown}
+
+	handler := api.New(api.Deps{Version: version, CoreMode: env.CoreMode, Token: token, Store: st,
+		Monitor: mon, Prober: prober})
+	srv := &http.Server{
+		Addr: env.Listen, Handler: handler,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		WriteTimeout: 90 * time.Second, IdleTimeout: 120 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	done := make(chan struct{})
+	go func() { mon.Run(ctx); close(done) }()
+	if sender != nil {
+		go sender.Run(ctx)
+	}
+	errc := make(chan error, 1)
+	go func() {
+		slog.Info("listening", "addr", env.Listen, "version", version, "core_mode", env.CoreMode)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		stop()
+		<-done
+		mon.Shutdown(context.Background())
+		return err
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	<-done
+	mon.Shutdown(shutdownCtx)
+	_ = st.Checkpoint()
+	return nil
+}
