@@ -12,7 +12,7 @@ nur mit API.
 
 ## Funktionsumfang
 
-- **Zeitquellen:** Vorlagen für PTB Braunschweig, NTP-Pool Deutschland, Cloudflare (NTS) und Google (verschmierte
+- **Zeitquellen:** Vorlagen für PTB (amtliche Zeit Deutschlands), NTP-Pool Deutschland, Cloudflare (NTS) und Google (verschmierte
   Schaltsekunden), dazu eigene Server und Pools. Je Quelle NTS, `iburst`, `prefer` und Abfrageintervall. Eine Quelle
   lässt sich vor dem Anlegen testen (Erreichbarkeit, Stratum, Abweichung, Laufzeit, NTS). Änderungen gelten ohne
   Neustart von chronyd.

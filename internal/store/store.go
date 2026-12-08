@@ -138,6 +138,12 @@ func (s *Store) PutJSON(key string, v any) error {
 	return err
 }
 
+// DeleteKey removes key; a missing key is no error.
+func (s *Store) DeleteKey(key string) error {
+	_, err := s.db.Exec("DELETE FROM kv WHERE key = ?", key)
+	return err
+}
+
 // ---------------------------------------------------------------- sources
 
 // Source is a configured time source (without live data).

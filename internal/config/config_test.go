@@ -117,7 +117,7 @@ func TestValidHostname(t *testing.T) {
 
 func TestPresets(t *testing.T) {
 	ptb, ok := PresetByID("ptb")
-	if !ok || ptb.NTS || len(ptb.Servers) != 3 {
+	if !ok || ptb.NTS || len(ptb.Servers) != 3 || ptb.Name != "PTB (amtliche Zeit Deutschlands)" {
 		t.Fatalf("ptb = %+v", ptb)
 	}
 	if p, _ := PresetByID("cloudflare"); !p.NTS {
