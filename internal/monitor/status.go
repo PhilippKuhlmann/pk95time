@@ -10,6 +10,7 @@ import (
 	"pk95time/internal/chrony"
 	"pk95time/internal/config"
 	"pk95time/internal/events"
+	"pk95time/internal/netcfg"
 	"pk95time/internal/store"
 )
 
@@ -39,6 +40,8 @@ type AddrStatus struct {
 	Present   bool   `json:"present"`
 	Listening bool   `json:"listening"`
 	Error     string `json:"error"`
+
+	portProblem bool // port 123 held or not bindable: time.port_in_use
 }
 
 // SyncStatus is the sync object of GET /api/status.
@@ -174,8 +177,10 @@ func (m *Monitor) serverStatusLocked(iface string, bind chrony.BindState, chrony
 			as.Error, level = e, 2
 		} else if !as.Present {
 			as.Error, level = fmt.Sprintf("Die Adresse %s ist im LXC nicht vorhanden.", as.Address), 2
+		} else if m.held[as.Address] {
+			as.Error, level, as.portProblem = netcfg.HeldMessage(a), 1, true
 		} else if bindErr || m.forceClientOnly {
-			as.Error, level = fmt.Sprintf("Port 123 auf %s ist belegt.", as.Address), 1
+			as.Error, level, as.portProblem = fmt.Sprintf("Port 123 auf %s ist belegt.", as.Address), 1, true
 		}
 		worst = max(worst, level)
 	}
@@ -220,8 +225,7 @@ func (m *Monitor) serverEventsLocked(s ServerStatus) {
 		if a.Is6() {
 			fam = "ipv6"
 		}
-		portProblem := strings.HasPrefix(as.Error, "Port 123")
-		if portProblem && !m.ev.portSent[as.Address] {
+		if as.portProblem && !m.ev.portSent[as.Address] {
 			m.ev.portSent[as.Address] = true
 			m.o.Events.Send(events.PortInUse, fmt.Sprintf("Zeitserver: Port 123 auf %s belegt", as.Address),
 				"Ein anderer Dienst hält Port 123/udp. PK95 Time gleicht die Uhr weiter ab, beantwortet aber keine Anfragen, bis der Port frei ist.",
@@ -522,7 +526,7 @@ func (m *Monitor) warningsLocked(st Status, live liveData) []Warning {
 	add := func(level, code, msg string) { w = append(w, Warning{level, code, msg}) }
 	switch st.Server.State {
 	case "port_in_use":
-		add("critical", "port_in_use", firstError(st.Server)+" Der Zeitserver beantwortet keine Anfragen.")
+		add("critical", "port_in_use", firstError(st.Server)+" Auf dieser Adresse beantwortet PK95 Time keine Anfragen.")
 	case "ip_missing":
 		add("critical", "ip_missing", st.Server.Message)
 	case "ip_conflict":

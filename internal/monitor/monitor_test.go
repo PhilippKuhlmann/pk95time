@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,8 @@ type fakeNet struct {
 	listening map[netip.Addr]bool
 	conflict  map[netip.Addr]bool
 	portFree  bool
+	foreign   map[netip.Addr]bool // another process on a:123
+	foreignPI []int               // pids passed to ForeignPort123
 	ensured   []netip.Addr
 	removed   []netip.Addr
 }
@@ -36,11 +39,12 @@ func newFakeNet() *fakeNet {
 			Subnet4: netip.MustParsePrefix("192.0.2.0/24"), Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:5:1::/64")},
 			HostIPs: []netip.Addr{netip.MustParseAddr("192.0.2.10")}},
 		present: map[netip.Addr]bool{}, listening: map[netip.Addr]bool{}, conflict: map[netip.Addr]bool{},
+		foreign: map[netip.Addr]bool{},
 	}
 }
 
 func (f *fakeNet) Info() (netcfg.Info, error) { return f.info, nil }
-func (f *fakeNet) Defaults(_ context.Context, defaultIP string, _ []netip.Addr, _ bool) netcfg.Defaults {
+func (f *fakeNet) Defaults(_ context.Context, defaultIP string, _ []netip.Addr, _ bool, _ int) netcfg.Defaults {
 	return netcfg.Defaults{Interface: "eth0", IPv4: defaultIP}
 }
 func (f *fakeNet) Check(_ context.Context, ip, _ string, _ []netip.Addr) netcfg.CheckResult {
@@ -83,6 +87,17 @@ func (f *fakeNet) PortFree(netip.Addr) (bool, error) {
 	defer f.mu.Unlock()
 	return f.portFree, nil
 }
+func (f *fakeNet) ForeignPort123(a netip.Addr, pid int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.foreignPI = append(f.foreignPI, pid)
+	return f.foreign[a]
+}
+func (f *fakeNet) setForeign(a string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.foreign[netip.MustParseAddr(a)] = v
+}
 
 type fakeProc struct {
 	m        *Monitor
@@ -100,7 +115,7 @@ func (p *fakeProc) Restart() error {
 	return p.m.Prepare()
 }
 func (p *fakeProc) Snapshot() (chrony.ProcState, chrony.BindState) {
-	return chrony.ProcState{State: p.state, Version: "4.6.1"}, p.bind
+	return chrony.ProcState{State: p.state, PID: 4242, Version: "4.6.1"}, p.bind
 }
 func (p *fakeProc) MarkReady() {}
 
@@ -395,6 +410,131 @@ func TestServingStatus(t *testing.T) {
 	cl, err := h.st.ListClients(h.now.UnixMilli(), 24*3600*1000)
 	if err != nil || len(cl) != 2 {
 		t.Fatalf("clients = %+v %v", cl, err)
+	}
+}
+
+const heldMsg = "Auf 192.0.2.123 beantwortet schon ein anderer Dienst Port 123 (z. B. der Zeitdienst von PK95 AD). " +
+	"PK95 Time braucht eine eigene Adresse."
+
+func readConf(t *testing.T, h *harness) string {
+	t.Helper()
+	b, err := os.ReadFile(h.m.o.Paths.Conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Another chronyd already answers on the address (PK95 AD on the LXC's main address): chronyd
+// would share the port without an error (SO_REUSEPORT), so it is not bound at all.
+func TestHeldAddressIsNotBound(t *testing.T) {
+	h := newHarness(t)
+	h.net.setForeign("192.0.2.123", true)
+	h.setup(t)
+	if conf := readConf(t, h); !strings.Contains(conf, "port 0\n") || strings.Contains(conf, "bindaddress 192.0.2.123") {
+		t.Fatalf("held address bound:\n%s", conf)
+	}
+	if !slices.Contains(h.net.foreignPI, 0) {
+		t.Fatalf("Prepare must check without an own chronyd: %v", h.net.foreignPI)
+	}
+	st := h.poll(time.Second)
+	if st.Server.State != "port_in_use" || st.Server.IPv4.Error != heldMsg || st.Server.IPv4.Listening {
+		t.Fatalf("server = %+v %+v", st.Server, st.Server.IPv4)
+	}
+	if len(st.Warnings) == 0 || st.Warnings[0].Code != "port_in_use" || !strings.HasPrefix(st.Warnings[0].Message, heldMsg) {
+		t.Fatalf("warnings = %+v", st.Warnings)
+	}
+	h.poll(61 * time.Second)
+	h.poll(61 * time.Second)
+	if h.ev.count("time.port_in_use") != 1 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+	if st.Sync.State != "synced" {
+		t.Fatal("sync must go on")
+	}
+}
+
+// The other daemon appears while PK95 Time serves: the minute check sees its socket (our own
+// chronyd's sockets do not count) and withdraws the address; when it is gone, serving resumes.
+func TestHeldAtRuntimeAndBack(t *testing.T) {
+	h := newHarness(t)
+	h.setup(t)
+	st := h.poll(time.Second)
+	if st.Server.State != "serving" {
+		t.Fatalf("server = %+v", st.Server)
+	}
+	restarts := h.proc.restarts
+	h.net.setForeign("192.0.2.123", true)
+	st = h.poll(61 * time.Second)
+	if !slices.Contains(h.net.foreignPI, 4242) {
+		t.Fatalf("the poll must pass our chronyd's pid: %v", h.net.foreignPI)
+	}
+	if h.proc.restarts != restarts+1 || !strings.Contains(readConf(t, h), "port 0\n") {
+		t.Fatalf("not withdrawn: restarts %d\n%s", h.proc.restarts, readConf(t, h))
+	}
+	st = h.poll(10 * time.Second)
+	if st.Server.State != "port_in_use" || st.Server.IPv4.Error != heldMsg || h.ev.count("time.port_in_use") != 1 {
+		t.Fatalf("server = %+v %+v events %+v", st.Server, st.Server.IPv4, h.ev.evs)
+	}
+	h.poll(61 * time.Second)
+	if h.proc.restarts != restarts+1 {
+		t.Fatalf("restarted while held (%d)", h.proc.restarts)
+	}
+
+	h.net.setForeign("192.0.2.123", false)
+	h.poll(61 * time.Second)
+	if h.proc.restarts != restarts+2 || !strings.Contains(readConf(t, h), "bindaddress 192.0.2.123") {
+		t.Fatalf("not resumed: restarts %d\n%s", h.proc.restarts, readConf(t, h))
+	}
+	st = h.poll(10 * time.Second)
+	if st.Server.State != "serving" || h.ev.count("time.serving") != 1 {
+		t.Fatalf("server = %+v events %+v", st.Server, h.ev.evs)
+	}
+}
+
+// Only the IPv6 address is held: IPv4 keeps serving, IPv6 falls back to ::1.
+func TestHeldIPv6Only(t *testing.T) {
+	h := newHarness(t)
+	if err := h.m.SetNetwork(context.Background(),
+		config.Network{IPMode: "managed", IPv4: "192.0.2.123", IPv6: "2001:db8:5:1::123"}); err != nil {
+		t.Fatal(err)
+	}
+	h.net.listening[netip.MustParseAddr("192.0.2.123")] = true
+	h.net.listening[netip.MustParseAddr("2001:db8:5:1::123")] = true
+	h.poll(time.Second)
+	h.net.setForeign("2001:db8:5:1::123", true)
+	h.poll(61 * time.Second)
+	conf := readConf(t, h)
+	if !strings.Contains(conf, "bindaddress 192.0.2.123") || !strings.Contains(conf, "bindaddress ::1") ||
+		strings.Contains(conf, "bindaddress 2001:db8:5:1::123") {
+		t.Fatalf("conf:\n%s", conf)
+	}
+	st := h.poll(10 * time.Second)
+	if st.Server.State != "port_in_use" || st.Server.IPv4.Error != "" || !st.Server.IPv4.Listening ||
+		!strings.HasPrefix(st.Server.IPv6.Error, "Auf 2001:db8:5:1::123 beantwortet") || st.Server.IPv6.Listening {
+		t.Fatalf("server = %+v v4 %+v v6 %+v", st.Server, st.Server.IPv4, st.Server.IPv6)
+	}
+}
+
+func TestValidateAndCheckHeld(t *testing.T) {
+	h := newHarness(t)
+	h.setup(t)
+	h.net.setForeign("192.0.2.124", true)
+	h.net.setForeign("192.0.2.123", true)
+	errs := h.m.ValidateNetwork(config.Network{IPMode: "managed", IPv4: "192.0.2.124"})
+	if !strings.HasPrefix(errs["ipv4"], "Auf 192.0.2.124 beantwortet") {
+		t.Fatalf("new held address: %v", errs)
+	}
+	// The current address stays valid (e.g. to change dns_name); the status reports it.
+	if errs := h.m.ValidateNetwork(config.Network{IPMode: "managed", IPv4: "192.0.2.123", DNSName: "zeit.muster.internal"}); len(errs) != 0 {
+		t.Fatalf("current address: %v", errs)
+	}
+	res := h.m.CheckAddress(context.Background(), "192.0.2.124", "managed")
+	if res.OK || !res.PortInUse || !strings.HasPrefix(res.Message, "Auf 192.0.2.124 beantwortet") {
+		t.Fatalf("check = %+v", res)
+	}
+	if res := h.m.CheckAddress(context.Background(), "192.0.2.125", "managed"); !res.OK || res.PortInUse {
+		t.Fatalf("free = %+v", res)
 	}
 }
 

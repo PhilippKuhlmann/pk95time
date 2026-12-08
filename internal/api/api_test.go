@@ -21,14 +21,14 @@ import (
 
 const token = "0123456789abcdef0123456789abcdef0123456789abcdef"
 
-type fakeNet struct{ present map[netip.Addr]bool }
+type fakeNet struct{ present, foreign map[netip.Addr]bool }
 
 func (f *fakeNet) Info() (netcfg.Info, error) {
 	return netcfg.Info{Interface: "eth0", Own4: netip.MustParsePrefix("192.0.2.10/24"),
 		Subnet4: netip.MustParsePrefix("192.0.2.0/24"), Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:5:1::/64")},
 		HostIPs: []netip.Addr{netip.MustParseAddr("192.0.2.10")}}, nil
 }
-func (f *fakeNet) Defaults(context.Context, string, []netip.Addr, bool) netcfg.Defaults {
+func (f *fakeNet) Defaults(context.Context, string, []netip.Addr, bool, int) netcfg.Defaults {
 	return netcfg.Defaults{Interface: "eth0", Subnet4: "192.0.2.0/24", Prefixes6: []string{}, HostIPs: []string{"192.0.2.10"}}
 }
 func (f *fakeNet) Check(_ context.Context, ip, _ string, _ []netip.Addr) netcfg.CheckResult {
@@ -43,6 +43,7 @@ func (f *fakeNet) Ensure(_ context.Context, _ string, a netip.Addr, _ int) error
 func (f *fakeNet) Remove(context.Context, string, netip.Addr, int) error { return nil }
 func (f *fakeNet) Listening(netip.Addr) bool                             { return true }
 func (f *fakeNet) PortFree(netip.Addr) (bool, error)                     { return true, nil }
+func (f *fakeNet) ForeignPort123(a netip.Addr, _ int) bool               { return f.foreign[a] }
 
 type okRunner struct{}
 
@@ -58,6 +59,7 @@ func (p *fakeProber) Probe(_ context.Context, address string, nts bool) chrony.P
 type testAPI struct {
 	srv    *httptest.Server
 	prober *fakeProber
+	net    *fakeNet
 	now    time.Time
 }
 
@@ -70,7 +72,8 @@ func newTestAPI(t *testing.T) *testAPI {
 	}
 	t.Cleanup(func() { st.Close() })
 	ta := &testAPI{prober: &fakeProber{}, now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
-	mon, err := monitor.New(monitor.Options{Store: st, Net: &fakeNet{present: map[netip.Addr]bool{}},
+	ta.net = &fakeNet{present: map[netip.Addr]bool{}, foreign: map[netip.Addr]bool{}}
+	mon, err := monitor.New(monitor.Options{Store: st, Net: ta.net,
 		Chrony: chrony.Client{R: okRunner{}}, Paths: chrony.NewPaths(dir, filepath.Join(dir, "run")),
 		Now: func() time.Time { return ta.now }})
 	if err != nil {
@@ -378,5 +381,37 @@ func TestBodyRules(t *testing.T) {
 	big := `{"name":"` + strings.Repeat("x", 2<<20) + `"}`
 	if code, _ := ta.do(t, "PUT", "/api/settings", big); code != 413 {
 		t.Fatalf("big = %d", code)
+	}
+}
+
+// Another chronyd (e.g. PK95 AD's) on the address: chrony would share the port (SO_REUSEPORT), so
+// the address is refused for setup and the check says so.
+func TestNetworkHeldByAnotherService(t *testing.T) {
+	ta := newTestAPI(t)
+	held := "Auf 192.0.2.123 beantwortet schon ein anderer Dienst Port 123 (z. B. der Zeitdienst von PK95 AD). " +
+		"PK95 Time braucht eine eigene Adresse."
+	ta.net.foreign[netip.MustParseAddr("192.0.2.123")] = true
+	code, m := ta.do(t, "GET", "/api/network/check?ip=192.0.2.123&mode=managed", "")
+	if code != 200 || m["ok"] != false || m["port_in_use"] != true || m["message"] != held {
+		t.Fatalf("check = %d %v", code, m)
+	}
+	code, m = ta.do(t, "PUT", "/api/network", `{"ip_mode":"managed","ipv4":"192.0.2.123"}`)
+	if code != 422 || fields(m)["ipv4"] != held {
+		t.Fatalf("put = %d %v", code, m)
+	}
+	ta.net.foreign[netip.MustParseAddr("2001:db8:5:1::123")] = true
+	code, m = ta.do(t, "PUT", "/api/network", `{"ipv4":"192.0.2.124","ipv6":"2001:db8:5:1::123"}`)
+	if code != 422 || fields(m)["ipv6"] == nil || fields(m)["ipv4"] != nil {
+		t.Fatalf("put v6 = %d %v", code, m)
+	}
+
+	// Set up while free; held later: the current address stays editable (dns_name only).
+	ta.net.foreign = map[netip.Addr]bool{}
+	if code, m := ta.do(t, "PUT", "/api/network", `{"ip_mode":"managed","ipv4":"192.0.2.123"}`); code != 200 {
+		t.Fatalf("put free = %d %v", code, m)
+	}
+	ta.net.foreign[netip.MustParseAddr("192.0.2.123")] = true
+	if code, m := ta.do(t, "PUT", "/api/network", `{"dns_name":"zeit.muster.internal"}`); code != 200 {
+		t.Fatalf("dns_name on held address = %d %v", code, m)
 	}
 }

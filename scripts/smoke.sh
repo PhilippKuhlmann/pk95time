@@ -13,9 +13,13 @@ WORK=$(mktemp -d)
 chmod 755 "$WORK"
 LOG=$WORK/pk95time.log
 PID=
+FOREIGN=
 
 cleanup() {
 	status=$?
+	if [ -n "$FOREIGN" ]; then
+		kill -TERM "$FOREIGN" 2>/dev/null || true
+	fi
 	if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
 		kill -TERM "$PID"
 		wait "$PID" || true
@@ -86,9 +90,55 @@ jq -e '.ok == true and .stratum >= 1' "$WORK/probe.json"
 sleep 6
 api POST /api/sources/test '{"address":"time.cloudflare.com","nts":true}' | jq . || true
 
+# Another chronyd on the same address, like PK95 AD's time service on the LXC's main address.
+# chrony binds with SO_REUSEPORT, so its bind succeeds next to ours and the kernel would split
+# the requests; PK95 Time must see the socket in /proc/net/udp and withdraw within a minute.
+start_foreign() {
+	chronyd -d -x -u root -f /dev/null "port 123" "bindaddress $IP" "allow" "cmdport 0" \
+		"pidfile $WORK/foreign.pid" >"$WORK/foreign.log" 2>&1 &
+	FOREIGN=$!
+	sleep 2
+}
+stop_foreign() {
+	kill -TERM "$FOREIGN"
+	wait "$FOREIGN" || true
+	FOREIGN=
+}
+sockets_on_ip() { ss -Huln "sport = :123" | awk '{print $4}' | grep -cx "$IP:123" || true; }
+
+start_foreign
+if [ "$(sockets_on_ip)" -ne 2 ]; then
+	echo "FAIL: expected the other chronyd to share $IP:123"
+	ss -ulnp
+	cat "$WORK/foreign.log"
+	exit 1
+fi
+wait_for 90 '.server.state == "port_in_use" and .server.ipv4.listening == false' "withdrawn from the held address"
+api GET /api/status | jq -e '.warnings[0].code == "port_in_use" and (.server.ipv4.error | startswith("Auf "))'
+if [ "$(sockets_on_ip)" -ne 1 ]; then
+	echo "FAIL: PK95 Time still bound next to the other chronyd"
+	ss -ulnp
+	exit 1
+fi
+stop_foreign
+wait_for 90 '.server.state == "serving" and .server.ipv4.listening == true' "serving again after the other chronyd stopped"
+
 # Back to client-only.
 api DELETE /api/network
 wait_for 30 '.server.state == "unconfigured" and .chronyd.state == "running"' "client-only again"
+
+# Setting up on an address another chronyd answers on is refused.
+start_foreign
+api GET "/api/network/check?ip=$IP&mode=existing" | jq -e '.ok == false and .port_in_use == true'
+code=$(curl -sS -o "$WORK/put.json" -w '%{http_code}' -X PUT -H "Authorization: Bearer $TOKEN" \
+	-H 'Content-Type: application/json' -d "{\"ip_mode\":\"existing\",\"ipv4\":\"$IP\"}" "$BASE/api/network")
+if [ "$code" != 422 ] || ! jq -e '.fields.ipv4 | startswith("Auf ")' "$WORK/put.json"; then
+	echo "FAIL: held address accepted ($code)"
+	cat "$WORK/put.json"
+	exit 1
+fi
+stop_foreign
+echo "ok: held address refused"
 
 kill -TERM "$PID"
 wait "$PID"
