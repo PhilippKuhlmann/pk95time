@@ -39,7 +39,8 @@ The same as PK95 DynDNS and PK95 File:
 
 - `GET /core/health` → `200 {"ok": true, "version": "1.0.0", "state": "serving"}` as soon as the API serves requests
   (database open and migrated), also while chronyd is down or the server is not set up. `state` is `server.state`
-  from `/api/status`.
+  from `/api/status`. `503 {"ok": false, "version": "1.0.0", "error": "Datenbank antwortet nicht."}` when the
+  database does not answer.
 - `GET /core/manifest` → below.
 - `POST /core/backup/prepare` → `204`. SQLite `wal_checkpoint(TRUNCATE)`, then chronyd is stopped cleanly so it
   writes the drift file and its dump (`chronyd.state: backup`). Core stops the container right after; if it does not
@@ -93,8 +94,8 @@ Example:
   "type": "time.port_in_use",
   "severity": "critical",
   "title": "Zeitserver: Port 123 auf 192.0.2.123 belegt",
-  "body": "Ein anderer Dienst (chronyd) hält Port 123/udp. PK95 Time gleicht die Uhr weiter ab, beantwortet aber keine Anfragen, bis der Port frei ist.",
-  "data": { "ip": "192.0.2.123", "family": "ipv4", "holder": "chronyd" },
+  "body": "Ein anderer Dienst hält Port 123/udp. PK95 Time gleicht die Uhr weiter ab, beantwortet aber keine Anfragen, bis der Port frei ist.",
+  "data": { "ip": "192.0.2.123", "family": "ipv4", "holder": "" },
   "occurred_at": "2026-12-08T10:41:00Z"
 }
 ```
@@ -154,7 +155,8 @@ Example:
   - `ip_missing`: `ip_mode: existing` and the address is not on any interface, or `managed` and adding it failed.
   - `ip_conflict`: `managed` and another host answers for the address; the address is not used.
   - `disabled`: `server.enabled` is `false` (client only).
-- `server.ipv6` is `null` when no IPv6 address is configured.
+- `server.ipv4` is always an object; before setup its `address` is `""` and `present`/`listening` are `false`.
+  `server.ipv6` is `null` when no IPv6 address is configured.
 - `sync.state`: `starting` (first 5 min after start, no event) | `synced` (a remote source is selected) |
   `local` (no remote source; answering from the local fallback `local stratum 10 orphan`) | `unsynced` (no source,
   no fallback).
@@ -163,9 +165,11 @@ Example:
   Proxmox host keeps its clock. `rms_offset_ms` is the jitter shown in the UI.
 - `sync.leap`: `normal` | `insert` | `delete` | `unsynchronised`.
 - `now`: the app's clock (ISO 8601 UTC, ms), so Core can show the skew to its own clock as for PK95 AD.
-- `warnings[].code`: `port_in_use`, `ip_missing`, `ip_conflict`, `unsynced`, `local`, `offset_high`,
-  `source_unreachable`, `few_sources` (fewer reachable sources than `min_sources`), `mixed_smear` (a leap-smearing
-  source such as Google next to non-smearing ones), `chronyd`.
+- `warnings[]`: objects `{"level": "critical", "code": "port_in_use", "message": "German text"}`, critical ones
+  first. `level`: `critical` | `warning`. `code`: `port_in_use`, `ip_missing`, `ip_conflict` (critical, from
+  `server.state`), `chronyd` (critical: `chronyd.state` is `restarting` or `stopped`; the message carries the last
+  exit), `unsynced` (critical), `local`, `offset_high`, `source_unreachable`, `few_sources` (fewer reachable sources
+  than `min_sources`), `mixed_smear` (a leap-smearing source such as Google next to non-smearing ones).
 
 ### `GET /api/dashboard`
 
@@ -181,6 +185,8 @@ The figures for Core's overview page in one cheap call (from the last poll, at m
   "warnings": []
 }
 ```
+
+`server.ipv4` and `server.ipv6` are `""` while not set. `warnings` as in `/api/status`.
 
 ## Network (own server address)
 
@@ -226,7 +232,7 @@ address, as PK95 File does for SMB. chrony gets `bindaddress <ipv4>` and `bindad
   `ip_conflict`).
 - `existing`: the address is configured on an interface of the LXC.
 - In every mode the check also tries whether 123/udp on that address is free. If not: `ok` stays as above,
-  `port_in_use: true`, `message` „Port 123 auf 192.0.2.123 ist belegt (chronyd).“ – the address can be saved, the
+  `port_in_use: true`, `message` „Port 123 auf 192.0.2.123 ist belegt.“ – the address can be saved, the
   server then starts in `port_in_use`.
 
 ### `PUT /api/network`
@@ -235,8 +241,10 @@ address, as PK95 File does for SMB. chrony gets `bindaddress <ipv4>` and `bindad
 { "ip_mode": "managed", "ipv4": "192.0.2.123", "ipv6": "", "dns_name": "zeit.muster.internal" }
 ```
 
-→ `200` the network object. Rewrites the chrony configuration and restarts chronyd (a few seconds without NTP
-answers; measurements survive through chrony's dump directory). In `managed` mode an old address is removed and the
+→ `200` the network object. `PUT` takes a partial object; missing keys stay unchanged (the merged object must still
+be valid, so `ipv4` is required before setup). When `ip_mode`, `ipv4` or `ipv6` change, the app rewrites the chrony
+configuration and restarts chronyd (a few seconds without NTP answers; measurements survive through chrony's dump
+directory). A change of `dns_name` alone is only stored: no restart. In `managed` mode an old address is removed and the
 new one added (`ip addr replace`, gratuitous ARP / unsolicited neighbour advertisement).
 
 | field | rule |
@@ -302,6 +310,8 @@ new one added (`ip addr replace`, gratuitous ARP / unsolicited neighbour adverti
   `{"address": "time.cloudflare.com", "nts": true}` →
   `200 {"ok": true, "address": "203.0.113.40", "stratum": 3, "offset_ms": 1.2, "delay_ms": 14.8, "nts": true, "message": ""}`
   or `{"ok": false, "message": "Keine Antwort von time.example.com (Zeitüberschreitung)."}`. One test per 5 s (`429`).
+  `address` follows the rules of a `server` source (hostname or IP; no loopback, unspecified, multicast or zoned
+  address) and is checked first: an invalid address answers `422` before the rate limit.
 
 Source changes are written to chrony's `sourcedir` and take effect with `chronyc reload sources` (no restart, no gap).
 
@@ -372,7 +382,7 @@ sources `pool-de` and `ptb`; `min_sources` is 1.
 | `nts.enabled` | reserved; `true` answers `422` in 1.0 („NTS für Clients folgt in einer späteren Version.“) |
 
 `allow`/`deny` take effect at runtime (`chronyc allow`/`deny`); `ratelimit`, `local` and `enabled` restart chronyd.
-The answer carries `"restarted": true|false`.
+The answer is the full server object plus `"restarted": true|false`.
 
 ## Clients
 
@@ -396,7 +406,7 @@ From `chronyc -c clients` (polled every 60 s; counters are kept in the database 
 - `dropped`: requests not answered because of the rate limit (chrony "Drop").
 - `interval_s`: average interval between the client's requests (chrony "Int", 2^n s).
 - `name`: reverse DNS, only with `resolve_client_names`, cached for 1 h; otherwise `""`.
-- `search`: substring of `address` or `name`.
+- `search`: substring of `address` or `name`, ignoring case. `total` is the number of clients after the filter.
 
 `DELETE /api/clients` → `204`: clears the stored counters.
 

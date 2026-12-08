@@ -493,7 +493,8 @@ func (a *API) handleSourceTest(w http.ResponseWriter, r *http.Request) {
 	}
 	addr := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(in.Address)), ".")
 	if ip, err := netip.ParseAddr(addr); err == nil {
-		if ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+		// Same rules as a server source (validateSource).
+		if ip.Zone() != "" || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
 			writeFields(w, map[string]string{"address": "Diese Adresse ist nicht erlaubt."})
 			return
 		}

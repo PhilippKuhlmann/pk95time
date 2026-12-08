@@ -244,8 +244,18 @@ func TestSourceTest(t *testing.T) {
 	if code != 200 || m["ok"] != true || m["nts"] != true || m["stratum"].(float64) != 2 {
 		t.Fatalf("test = %d %v", code, m)
 	}
+	// An invalid address answers 422 even inside the rate-limit window, and does not use it up.
+	for _, bad := range []string{"127.0.0.1", "::1", "0.0.0.0", "224.0.1.1", "fe80::1%eth0"} {
+		code, m := ta.do(t, "POST", "/api/sources/test", `{"address":"`+bad+`"}`)
+		if code != 422 || fields(m)["address"] == nil {
+			t.Fatalf("%s: %d %v", bad, code, m)
+		}
+	}
 	if code, _ := ta.do(t, "POST", "/api/sources/test", `{"address":"time.cloudflare.com"}`); code != 429 {
 		t.Fatalf("rate limit = %d", code)
+	}
+	if ta.prober.calls != 1 {
+		t.Fatalf("prober calls = %d", ta.prober.calls)
 	}
 	ta.now = ta.now.Add(6 * time.Second)
 	if code, m := ta.do(t, "POST", "/api/sources/test", `{"address":"bad host"}`); code != 422 || fields(m)["address"] == nil {
