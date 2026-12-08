@@ -1,0 +1,25 @@
+# PK95 Time standalone (without PK95 Core). Start: docker compose up -d
+# There is no web interface of its own: the app is driven through its API (docs/api.md) with
+# PK95TIME_TOKEN (at least 32 characters). Under PK95 Core, Core starts the container itself.
+#
+# network_mode host: chronyd binds the server address on the host's interface (port 123/udp).
+# NET_ADMIN adds that address in the IP mode "managed", NET_RAW is for the conflict check
+# (arping, ndisc6). The host keeps the clock: chronyd runs with -x and never sets it.
+services:
+  time:
+    image: ghcr.io/philippkuhlmann/pk95-time:latest
+    container_name: pk95-time
+    restart: unless-stopped
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      PK95TIME_LISTEN: 127.0.0.1:8123
+      PK95TIME_TOKEN: ${PK95TIME_TOKEN:?set PK95TIME_TOKEN (at least 32 characters) in .env}
+      # Suggested server address for the setup (optional), e.g. 192.0.2.123
+      PK95TIME_DEFAULT_IP: ${PK95TIME_DEFAULT_IP:-}
+      TZ: Europe/Berlin
+    volumes:
+      - pk95time_data:/var/lib/pk95time
+
+volumes:
+  pk95time_data:

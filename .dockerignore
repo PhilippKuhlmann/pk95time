@@ -1,0 +1,7 @@
+/pk95time
+/data
+*.db
+*.db-*
+.env
+.git
+.github

@@ -1,0 +1,87 @@
+name: Test and publish image
+
+# Publishes ghcr.io/philippkuhlmann/pk95-time, the image PK95 Core starts (catalog "time") and
+# the image for the standalone docker compose setup.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  # The unit tests use chronyc fixtures; this job runs the binary against the real chronyd of
+  # the runner: rendered config accepted, command socket, client-only start, server on the
+  # runner's own address, source probe (chronyd -Q).
+  smoke:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends chrony iputils-arping ndisc6 jq
+      # The runner's own time service must not hold port 123 or the clock.
+      - run: sudo systemctl disable --now chrony systemd-timesyncd || true
+      # Ubuntu confines /usr/sbin/chronyd with an AppArmor profile that only allows chrony's own
+      # paths (/etc/chrony, /var/lib/chrony, /run/chrony), so it cannot read the config the test
+      # writes to a temp directory. In the image chronyd runs under the container's profile.
+      - run: |
+          sudo aa-status | grep -i chrony || true
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.chronyd || true
+      - run: CGO_ENABLED=0 go build -o pk95time .
+      - run: sudo ./scripts/smoke.sh ./pk95time
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/philippkuhlmann/pk95-time
+          tags: |
+            # "latest" (what PK95 Core pulls) only from a release tag v1.2.3; main builds are
+            # "main" and "sha-…".
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=main,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          # Pure Go (CGO_ENABLED=0): arm64 builds without a cross compiler.
+          platforms: linux/amd64,linux/arm64
+          # Pull requests build the image to prove it builds, but push nothing.
+          push: ${{ github.event_name != 'pull_request' }}
+          # SemVer only from a tag (v1.2.3): the Core module checks the version.
+          build-args: VERSION=${{ startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.version || '1.0.0' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
