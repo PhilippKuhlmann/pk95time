@@ -352,6 +352,14 @@ func (m *Monitor) writeConfigLocked() error {
 	return nil
 }
 
+// ChronydArgs returns the extra chronyd options for the configuration Prepare wrote last
+// (-4 without an IPv6 server address). The supervisor calls it right after Prepare.
+func (m *Monitor) ChronydArgs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return chrony.Args(m.renderedV6)
+}
+
 // OnExit is called by the supervisor after chronyd exited unexpectedly.
 func (m *Monitor) OnExit(bind chrony.BindState) {
 	m.mu.Lock()

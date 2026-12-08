@@ -38,6 +38,8 @@ type Supervisor struct {
 	Conf string
 	// Prepare writes the configuration; it runs before every start.
 	Prepare func() error
+	// Args returns extra command-line options; it runs after Prepare, before every start.
+	Args func() []string
 	// OnExit is called (without locks held) after chronyd exited unexpectedly.
 	OnExit func(bind BindState)
 	Now    func() time.Time
@@ -114,6 +116,9 @@ func (s *Supervisor) startLocked() error {
 		}
 	}
 	args := []string{"-d", "-x", "-r", "-f", s.Conf}
+	if s.Args != nil {
+		args = append(args, s.Args()...)
+	}
 	if s.User != "" {
 		args = append(args, "-u", s.User)
 	}

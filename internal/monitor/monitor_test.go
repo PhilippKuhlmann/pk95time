@@ -492,7 +492,7 @@ func TestHeldAtRuntimeAndBack(t *testing.T) {
 	}
 }
 
-// Only the IPv6 address is held: IPv4 keeps serving, IPv6 falls back to ::1.
+// Only the IPv6 address is held: IPv4 keeps serving, chronyd restarts with -4 (no IPv6 socket).
 func TestHeldIPv6Only(t *testing.T) {
 	h := newHarness(t)
 	if err := h.m.SetNetwork(context.Background(),
@@ -502,12 +502,18 @@ func TestHeldIPv6Only(t *testing.T) {
 	h.net.listening[netip.MustParseAddr("192.0.2.123")] = true
 	h.net.listening[netip.MustParseAddr("2001:db8:5:1::123")] = true
 	h.poll(time.Second)
+	if a := h.m.ChronydArgs(); len(a) != 0 {
+		t.Fatalf("with IPv6 chronyd needs no -4: %v", a)
+	}
 	h.net.setForeign("2001:db8:5:1::123", true)
 	h.poll(61 * time.Second)
 	conf := readConf(t, h)
-	if !strings.Contains(conf, "bindaddress 192.0.2.123") || !strings.Contains(conf, "bindaddress ::1") ||
+	if !strings.Contains(conf, "bindaddress 192.0.2.123") || strings.Contains(conf, "::1") ||
 		strings.Contains(conf, "bindaddress 2001:db8:5:1::123") {
 		t.Fatalf("conf:\n%s", conf)
+	}
+	if a := h.m.ChronydArgs(); len(a) != 1 || a[0] != "-4" {
+		t.Fatalf("without IPv6 chronyd must run with -4: %v", a)
 	}
 	st := h.poll(10 * time.Second)
 	if st.Server.State != "port_in_use" || st.Server.IPv4.Error != "" || !st.Server.IPv4.Listening ||

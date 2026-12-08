@@ -100,7 +100,7 @@ func run() error {
 		return err
 	}
 	sup := &chrony.Supervisor{Bin: env.Chronyd, User: chronyUserName, Conf: paths.Conf,
-		Prepare: mon.Prepare, OnExit: mon.OnExit}
+		Prepare: mon.Prepare, Args: mon.ChronydArgs, OnExit: mon.OnExit}
 	mon.SetProc(sup)
 
 	// The run directory holds chronyd's command socket and must not be more open than 0770;

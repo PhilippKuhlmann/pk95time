@@ -54,8 +54,9 @@ Rendered `chrony.conf`:
   nothing outside the container needs it). chronyc uses the socket.
 - `sourcedir <data>/chrony/sources.d`: the sources live in one file there and change with `chronyc reload sources`,
   without a restart.
-- `bindaddress <ipv4>` and `bindaddress <ipv6>`, or `::1` when no IPv6 address is set, so chronyd never takes
-  `[::]:123`. `port 0` while the server is not set up (client only).
+- `bindaddress <ipv4>` and `bindaddress <ipv6>`. Without an IPv6 server address chronyd starts with `-4` (there is
+  no config directive for it), so it opens no IPv6 socket at all: neither `[::]:123` nor `[::1]:123`. Then sources
+  are also resolved and polled over IPv4 only. `port 0` while the server is not set up (client only).
 - `allow` / `deny` from the server settings. A change is applied at runtime with `chronyc -m 'deny all' 'allow …'`
   where possible; changes that need a new config (ratelimit, local stratum, bind address) restart chronyd.
 - `ratelimit interval I burst B leak L`, `local stratum N orphan`, `minsources`, `clientloglimit 8388608`,
@@ -92,9 +93,10 @@ turn it off. A test bind would succeed for the same reason, so the app looks at 
 - The wizard's suggestion for `existing` (`defaults.existing_ipv4`) skips the main address and held addresses, and
   `host_ips` lists the main address last.
 
-Without an IPv6 server address the configuration binds the IPv6 socket to `::1` (so chronyd never takes the IPv6
-wildcard). `[::1]:123` may therefore be shared with another chronyd; that is only reachable inside the LXC and
-harmless.
+Up to 1.0.1 the configuration bound the IPv6 socket to `::1` when no IPv6 server address was set, so `[::1]:123`
+was shared with the AD's chrony in the same way (only reachable inside the LXC, but the same class of error). Since
+1.0.2 chronyd runs with `-4` in that case and has no IPv6 socket; with an IPv6 server address it binds only that
+address. So PK95 Time never binds `::1`, and there is nothing of its own to check there.
 
 The fix on the AD side (bind its chrony to its own address) is not part of this app.
 

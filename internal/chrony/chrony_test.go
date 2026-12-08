@@ -176,7 +176,16 @@ func TestRenderConf(t *testing.T) {
 	srv.Deny = []string{"192.0.2.66/32"}
 	conf := RenderConf(ConfInput{Paths: p, Serve: true, BindV4: "192.0.2.123", Server: srv, MinSources: 1,
 		LeapList: LeapSecList})
-	for _, want := range []string{"port 123\n", "bindaddress 192.0.2.123\n", "bindaddress ::1\n",
+	if strings.Contains(conf, "::1") || strings.Count(conf, "bindaddress ") != 1 {
+		t.Fatalf("IPv4-only conf must not bind IPv6:\n%s", conf)
+	}
+	if a := Args(""); len(a) != 1 || a[0] != "-4" {
+		t.Fatalf("Args(\"\") = %v, want [-4]", a)
+	}
+	if a := Args("2001:db8:5:1::123"); len(a) != 0 {
+		t.Fatalf("Args(v6) = %v, want none", a)
+	}
+	for _, want := range []string{"port 123\n", "bindaddress 192.0.2.123\n",
 		"allow 10.0.0.0/8\n", "allow fe80::/10\n", "deny 192.0.2.66/32\n", "ratelimit interval 3 burst 8 leak 2\n",
 		"local stratum 10 orphan\n", "leapseclist " + LeapSecList + "\n"} {
 		if !strings.Contains(conf, want) {

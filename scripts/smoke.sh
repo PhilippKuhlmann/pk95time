@@ -82,6 +82,15 @@ api PUT /api/network "{\"ip_mode\":\"existing\",\"ipv4\":\"$IP\"}" | jq -e ".ipv
 api PUT /api/server '{"allow":["0.0.0.0/0","::/0"]}' | jq -e '.allow | length == 2'
 wait_for 60 '.server.state == "serving" and .server.ipv4.listening == true' "serving on the own address"
 
+# Without an IPv6 server address chronyd runs with -4: no IPv6 socket on 123, not even [::1]:123,
+# which PK95 AD's chrony may hold in the same LXC.
+if [ -n "$(ss -Hu6ln 'sport = :123')" ]; then
+	echo "FAIL: chronyd opened an IPv6 socket on 123/udp without an IPv6 server address"
+	ss -ulnp
+	exit 1
+fi
+pgrep -a chronyd | grep -q -- ' -4' || { echo "FAIL: chronyd runs without -4"; pgrep -a chronyd; exit 1; }
+
 # Ask our own server like a client would (chronyd -Q via the probe endpoint).
 api POST /api/sources/test "{\"address\":\"$IP\"}" | tee "$WORK/probe.json" | jq .
 jq -e '.ok == true and .stratum >= 1' "$WORK/probe.json"
