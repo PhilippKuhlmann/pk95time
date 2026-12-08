@@ -25,7 +25,7 @@ import (
 )
 
 // version is set at build time (-ldflags "-X main.version=1.2.3").
-var version = "1.0.1"
+var version = "1.0.2"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -100,7 +100,7 @@ func run() error {
 		return err
 	}
 	sup := &chrony.Supervisor{Bin: env.Chronyd, User: chronyUserName, Conf: paths.Conf,
-		Prepare: mon.Prepare, OnExit: mon.OnExit}
+		Prepare: mon.Prepare, Args: mon.ChronydArgs, OnExit: mon.OnExit}
 	mon.SetProc(sup)
 
 	// The run directory holds chronyd's command socket and must not be more open than 0770;

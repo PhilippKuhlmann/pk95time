@@ -54,8 +54,9 @@ Rendered `chrony.conf`:
   nothing outside the container needs it). chronyc uses the socket.
 - `sourcedir <data>/chrony/sources.d`: the sources live in one file there and change with `chronyc reload sources`,
   without a restart.
-- `bindaddress <ipv4>` and `bindaddress <ipv6>`, or `::1` when no IPv6 address is set, so chronyd never takes
-  `[::]:123`. `port 0` while the server is not set up (client only).
+- `bindaddress <ipv4>` and `bindaddress <ipv6>`. Without an IPv6 server address chronyd starts with `-4` (there is
+  no config directive for it), so it opens no IPv6 socket at all: neither `[::]:123` nor `[::1]:123`. Then sources
+  are also resolved and polled over IPv4 only. `port 0` while the server is not set up (client only).
 - `allow` / `deny` from the server settings. A change is applied at runtime with `chronyc -m 'deny all' 'allow …'`
   where possible; changes that need a new config (ratelimit, local stratum, bind address) restart chronyd.
 - `ratelimit interval I burst B leak L`, `local stratum N orphan`, `minsources`, `clientloglimit 8388608`,
@@ -72,6 +73,30 @@ reports that as `port_in_use`; the monitor then starts chronyd client-only (so t
 checks the port every minute with a bind probe (same socket options). When the probe says free, chronyd restarts as
 a server; if it still cannot bind, the next restart backs off from 1 to 30 minutes. Whether a socket is
 really listening comes from `/proc/net/udp` and `udp6` (address words in host byte order).
+
+**Two servers on one address (1.0.2).** The same socket options cut the other way: `SO_REUSEPORT` lets a second
+chronyd bind exactly the address another one already uses, and the kernel then load-balances incoming requests
+between the two. With `ip_mode: existing` on the LXC's main address, half of the Windows clients' requests would
+reach PK95 Time, which cannot sign them for the domain. chrony sets `SO_REUSEPORT` unconditionally on Linux for
+every socket with a port (`socket.c`, "allow multiple instances to bind to the same port"); there is no directive to
+turn it off. A test bind would succeed for the same reason, so the app looks at the sockets instead:
+
+- `/proc/net/udp` and `udp6`: every socket whose local address is exactly `<address>:123` (v4-mapped entries in
+  `udp6` count as IPv4; wildcard sockets do not count, see above).
+- Its socket inode is compared with the `socket:[N]` links in `/proc/<pid>/fd` of our own chronyd. Before a start
+  (the supervisor only prepares the configuration while chronyd is not running) every such socket is foreign. If the
+  fd directory cannot be read, nothing is treated as foreign, to avoid withdrawing our own address.
+- A held address is left out of `bindaddress`, the status shows `port_in_use` with the message, and
+  `time.port_in_use` fires once. The check runs before every chronyd start and on every 60 s tick; when the other
+  socket is gone, chronyd restarts with the address. `network/check` and `PUT /api/network` refuse a new address
+  that is held (`422`).
+- The wizard's suggestion for `existing` (`defaults.existing_ipv4`) skips the main address and held addresses, and
+  `host_ips` lists the main address last.
+
+Up to 1.0.1 the configuration bound the IPv6 socket to `::1` when no IPv6 server address was set, so `[::1]:123`
+was shared with the AD's chrony in the same way (only reachable inside the LXC, but the same class of error). Since
+1.0.2 chronyd runs with `-4` in that case and has no IPv6 socket; with an IPv6 server address it binds only that
+address. So PK95 Time never binds `::1`, and there is nothing of its own to check there.
 
 The fix on the AD side (bind its chrony to its own address) is not part of this app.
 

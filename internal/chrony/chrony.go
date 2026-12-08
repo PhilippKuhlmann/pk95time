@@ -51,10 +51,21 @@ type ConfInput struct {
 	Paths      Paths
 	Serve      bool   // false: client only (port 0)
 	BindV4     string // server address, required when Serve
-	BindV6     string // optional; "" binds the IPv6 server socket to ::1 only
+	BindV6     string // optional; "" means no IPv6 socket at all: chronyd must then run with -4 (see Args)
 	Server     config.Server
 	MinSources int
 	LeapList   string // "" omits leapseclist
+}
+
+// Args returns the extra chronyd command-line options for a configuration: -4 when no IPv6
+// server address is bound. chrony has no configuration directive for this, and without it chronyd
+// opens an IPv6 server socket on [::]:123 or, with bindaddress ::1, shares [::1]:123 with any
+// other chronyd (SO_REUSEPORT). With -4 chronyd also resolves and uses IPv4 sources only.
+func Args(bindV6 string) []string {
+	if bindV6 == "" {
+		return []string{"-4"}
+	}
+	return nil
 }
 
 // RenderConf returns chrony.conf.
@@ -83,10 +94,9 @@ func RenderConf(in ConfInput) string {
 	w("bindaddress %s", in.BindV4)
 	if in.BindV6 != "" {
 		w("bindaddress %s", in.BindV6)
-	} else {
-		// Without an IPv6 server address the IPv6 server socket must not take [::]:123.
-		w("bindaddress ::1")
 	}
+	// Without an IPv6 server address chronyd runs with -4 (Args), so it opens no IPv6 socket:
+	// neither [::]:123 nor [::1]:123, which another chronyd in the LXC may already hold.
 	for _, a := range in.Server.Allow {
 		w("allow %s", a)
 	}

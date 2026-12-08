@@ -83,7 +83,7 @@ Sent once per state change, never per check. Buffered and retried for up to one 
 | `time.source_reachable` | info | first answer after `time.source_unreachable` | `source_id`, `source`, `down_minutes` |
 | `time.offset_high` | warning | \|offset\| of the host clock above `offset_warn_ms` (default 100) in 3 checks in a row | `offset_ms`, `threshold_ms`, `reference` |
 | `time.offset_ok` | info | back below 80 % of the threshold after `time.offset_high` | `offset_ms` |
-| `time.port_in_use` | critical | chronyd cannot bind 123/udp on a server address (checked at every start and every 60 s while it fails) | `ip`, `family`, `holder` (process name if visible, else `""`) |
+| `time.port_in_use` | critical | chronyd cannot bind 123/udp on a server address, or another process also holds that address's 123/udp (checked at every start and every 60 s) | `ip`, `family`, `holder` (process name if visible, else `""`) |
 | `time.serving` | info | the server answers on all its addresses again after `time.port_in_use` or a missing IP | `ipv4`, `ipv6` |
 | `time.ip_conflict` | critical | `ip_mode: managed` and another host answers ARP/NDP for the server address | `ip`, `mac` |
 
@@ -152,6 +152,13 @@ Example:
   - `serving`: chronyd answers on every configured address.
   - `port_in_use`: 123/udp on at least one address is held by another process (`ipv4.error`/`ipv6.error` say which).
     The app keeps running and syncing, retries every 60 s and sends `time.port_in_use` once.
+    This also covers a second NTP server on the same address: chronyd binds with `SO_REUSEPORT`, so a bind would
+    succeed and the kernel would split the requests between the two servers. The app therefore reads
+    `/proc/net/udp` and `/proc/net/udp6` before every chronyd start and every 60 s; a socket on `<address>:123` that
+    does not belong to its own chronyd marks the address as held. A held address is left out of chrony's
+    `bindaddress` (`listening: false`), its `error` is „Auf 192.0.2.10 beantwortet schon ein anderer Dienst Port 123
+    (z. B. der Zeitdienst von PK95 AD). PK95 Time braucht eine eigene Adresse.“, and the app serves on it again by
+    itself once the other socket is gone.
   - `ip_missing`: `ip_mode: existing` and the address is not on any interface, or `managed` and adding it failed.
   - `ip_conflict`: `managed` and another host answers for the address; the address is not used.
   - `disabled`: `server.enabled` is `false` (client only).
@@ -206,9 +213,10 @@ address, as PK95 File does for SMB. chrony gets `bindaddress <ipv4>` and `bindad
     "interface": "eth0",
     "subnet4": "192.0.2.0/24",
     "prefixes6": ["2001:db8:5:1::/64"],
-    "host_ips": ["192.0.2.10", "192.0.2.20", "2001:db8:5:1::10"],
+    "host_ips": ["192.0.2.20", "2001:db8:5:1::10", "192.0.2.10"],
     "ipv4": "192.0.2.123",
-    "ipv4_source": "env"
+    "ipv4_source": "env",
+    "existing_ipv4": "192.0.2.20"
   }
 }
 ```
@@ -219,7 +227,12 @@ address, as PK95 File does for SMB. chrony gets `bindaddress <ipv4>` and `bindad
 - `defaults.ipv4`: `PK95TIME_DEFAULT_IP` if the operator set it (Core setting), otherwise the first of the next
   10 addresses after the LXC's `eth0` address that is not in `host_ips` and passes `arping -D`; `""` if none.
   `ipv4_source`: `env` | `probe` | `""`. There is no IPv6 suggestion (the user picks one inside `prefixes6`).
-- `host_ips`: addresses the LXC already has. `managed` must not use them; `existing` must use one of them.
+- `host_ips`: addresses the LXC already has. `managed` must not use them; `existing` must use one of them. The LXC's
+  main address (the one on the default route) comes last: other services in the LXC (e.g. PK95 AD) usually already
+  answer NTP there.
+- `existing_ipv4` (since 1.0.2): the suggestion for `ip_mode: existing`: the first IPv4 address in `host_ips` that is
+  not the main address and on which no other process holds 123/udp; `""` if there is none. Use this instead of
+  `host_ips[0]`.
 - `prefixes6`: on-link IPv6 prefixes of the interface (global and ULA; no link-local, no temporary addresses).
 
 ### `GET /api/network/check?ip=192.0.2.123&mode=managed`
@@ -234,6 +247,10 @@ address, as PK95 File does for SMB. chrony gets `bindaddress <ipv4>` and `bindad
 - In every mode the check also tries whether 123/udp on that address is free. If not: `ok` stays as above,
   `port_in_use: true`, `message` „Port 123 auf 192.0.2.123 ist belegt.“ – the address can be saved, the
   server then starts in `port_in_use`.
+- Since 1.0.2: if another process already has a socket on `<address>:123` (read from `/proc/net/udp`/`udp6`, not
+  a test bind – see `port_in_use` above), the address is refused: `ok: false`, `port_in_use: true`, `message`
+  „Auf 192.0.2.10 beantwortet schon ein anderer Dienst Port 123 (z. B. der Zeitdienst von PK95 AD). PK95 Time
+  braucht eine eigene Adresse.“
 
 ### `PUT /api/network`
 
@@ -252,6 +269,10 @@ new one added (`ip addr replace`, gratuitous ARP / unsolicited neighbour adverti
 | `ip_mode` | `managed` (default: the app adds the address(es) to `defaults.interface` and removes them on a clean stop) \| `existing` (the operator configured them in Proxmox, e.g. `net1`; the app only binds) |
 | `ipv4` | required; as in `network/check` |
 | `ipv6` | optional (`""` = IPv4 only); as in `network/check` |
+
+Since 1.0.2 a new `ipv4`/`ipv6` on which another process already answers 123/udp (see `network/check`) is refused
+with `422`, `fields.ipv4` / `fields.ipv6` = the message above. The address already saved is not re-checked here, so
+a held current address does not block other changes (e.g. `dns_name`); the status shows it as `port_in_use`.
 | `dns_name` | optional FQDN (lowercase, labels `a-z0-9-`); only shown in `client-setup`. The app does not create DNS records. |
 
 `DELETE /api/network` → `204`: removes a `managed` address and goes back to `unconfigured` (client only).

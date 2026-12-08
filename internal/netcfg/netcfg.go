@@ -26,9 +26,12 @@ type Defaults struct {
 	Interface  string   `json:"interface"`
 	Subnet4    string   `json:"subnet4"`
 	Prefixes6  []string `json:"prefixes6"`
-	HostIPs    []string `json:"host_ips"`
+	HostIPs    []string `json:"host_ips"` // the LXC's main address (default route) last
 	IPv4       string   `json:"ipv4"`
 	IPv4Source string   `json:"ipv4_source"`
+	// ExistingIPv4 is the suggestion for ip_mode "existing": the first IPv4 address of the LXC
+	// that is not its main address and on which no other process holds UDP port 123; "" if none.
+	ExistingIPv4 string `json:"existing_ipv4"`
 }
 
 // Info is what the LXC has right now.
@@ -216,8 +219,9 @@ func (s *System) Info() (Info, error) {
 }
 
 // Defaults builds the defaults object. defaultIP is PK95TIME_DEFAULT_IP; without it the next
-// 10 addresses after the LXC's own are probed with arping -D (skipped when probe is false).
-func (s *System) Defaults(ctx context.Context, defaultIP string, own []netip.Addr, probe bool) Defaults {
+// 10 addresses after the LXC's own are probed with arping -D (skipped when probe is false). pid
+// is our chronyd (0: not running), whose sockets do not count as foreign.
+func (s *System) Defaults(ctx context.Context, defaultIP string, own []netip.Addr, probe bool, pid int) Defaults {
 	info, _ := s.Info()
 	d := Defaults{Interface: info.Interface, Prefixes6: []string{}, HostIPs: []string{}}
 	if info.Subnet4.IsValid() {
@@ -226,8 +230,25 @@ func (s *System) Defaults(ctx context.Context, defaultIP string, own []netip.Add
 	for _, p := range info.Prefixes6 {
 		d.Prefixes6 = append(d.Prefixes6, p.String())
 	}
+	// The main address usually carries the LXC's other services (PK95 AD's time service binds
+	// port 123 there), so it goes last and is never the suggestion for "existing".
+	var main netip.Addr
+	if info.Own4.IsValid() {
+		main = info.Own4.Addr()
+	}
 	for _, a := range info.HostIPs {
-		d.HostIPs = append(d.HostIPs, a.String())
+		if a != main {
+			d.HostIPs = append(d.HostIPs, a.String())
+		}
+	}
+	if info.HasHostIP(main) {
+		d.HostIPs = append(d.HostIPs, main.String())
+	}
+	for _, a := range info.HostIPs {
+		if a.Is4() && a != main && !s.ForeignPort123(a, pid) {
+			d.ExistingIPv4 = a.String()
+			break
+		}
 	}
 	if a, err := netip.ParseAddr(defaultIP); err == nil && a.Is4() {
 		d.IPv4, d.IPv4Source = a.String(), "env"
@@ -484,6 +505,96 @@ func (s *System) Listening(a netip.Addr) bool {
 		}
 		addr, port, ok := ParseProcAddr(f[1])
 		if ok && port == 123 && addr == a {
+			return true
+		}
+	}
+	return false
+}
+
+// HeldMessage is the German text for an address on which another process answers port 123.
+func HeldMessage(a netip.Addr) string {
+	return fmt.Sprintf("Auf %s beantwortet schon ein anderer Dienst Port 123 (z. B. der Zeitdienst von PK95 AD). "+
+		"PK95 Time braucht eine eigene Adresse.", a)
+}
+
+// udpSocket is one line of /proc/net/udp or udp6.
+type udpSocket struct {
+	addr  netip.Addr
+	port  int
+	inode uint64
+}
+
+func (s *System) udpSockets() []udpSocket {
+	var out []udpSocket
+	for _, file := range []string{"udp", "udp6"} {
+		b, err := os.ReadFile(filepath.Join(s.Proc, "net", file))
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			f := strings.Fields(l)
+			if len(f) < 10 {
+				continue
+			}
+			addr, port, ok := ParseProcAddr(f[1])
+			if !ok {
+				continue
+			}
+			inode, err := strconv.ParseUint(f[9], 10, 64)
+			if err != nil {
+				continue
+			}
+			out = append(out, udpSocket{addr: addr, port: port, inode: inode})
+		}
+	}
+	return out
+}
+
+// socketInodes returns the inodes of the sockets process pid has open; false if its file
+// descriptors cannot be read.
+func (s *System) socketInodes(pid int) (map[uint64]bool, bool) {
+	out := map[uint64]bool{}
+	if pid <= 0 {
+		return out, true
+	}
+	dir := filepath.Join(s.Proc, strconv.Itoa(pid), "fd")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false
+	}
+	for _, e := range ents {
+		l, err := os.Readlink(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		if v, ok := strings.CutPrefix(l, "socket:["); ok {
+			if n, err := strconv.ParseUint(strings.TrimSuffix(v, "]"), 10, 64); err == nil {
+				out[n] = true
+			}
+		}
+	}
+	return out, true
+}
+
+// ForeignPort123 reports whether a UDP socket of another process is bound to exactly a:123. pid
+// is our chronyd (0: not running); its sockets do not count. chrony sets SO_REUSEPORT on Linux,
+// so a second chronyd binds the same address without an error and the kernel splits the
+// requests between both: a test bind cannot see that, /proc/net/udp can. Sockets on the
+// wildcard address do not count (the kernel prefers the specific bind). When our chronyd's
+// sockets cannot be read, nothing counts as foreign.
+func (s *System) ForeignPort123(a netip.Addr, pid int) bool {
+	var own map[uint64]bool
+	for _, so := range s.udpSockets() {
+		if so.port != 123 || so.addr != a {
+			continue
+		}
+		if own == nil {
+			var ok bool
+			if own, ok = s.socketInodes(pid); !ok {
+				return false
+			}
+		}
+		if !own[so.inode] {
 			return true
 		}
 	}
