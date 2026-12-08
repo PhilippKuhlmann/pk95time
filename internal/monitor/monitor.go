@@ -65,6 +65,8 @@ const (
 	keyServer   = "server"
 	keyNetwork  = "network"
 	keySeeded   = "seeded"
+	// keyPTBRenamed marks the one-time rename of the PTB preset's old default name (1.0.1).
+	keyPTBRenamed = "ptb_renamed"
 )
 
 const (
@@ -162,6 +164,9 @@ func New(o Options) (*Monitor, error) {
 	if err := m.seed(); err != nil {
 		return nil, err
 	}
+	if err := m.renamePTB(); err != nil {
+		return nil, err
+	}
 	srcs, err := o.Store.ListSources()
 	if err != nil {
 		return nil, err
@@ -179,8 +184,8 @@ func (m *Monitor) seed() error {
 	}
 	now := m.o.Now().UnixMilli()
 	for _, s := range []store.Source{
-		{Kind: "preset", Preset: "pool-de", Name: "NTP-Pool Deutschland", IBurst: true, MaxSources: 4},
-		{Kind: "preset", Preset: "ptb", Name: "PTB Braunschweig", IBurst: true},
+		{Kind: "preset", Preset: "pool-de", Name: presetName("pool-de"), IBurst: true, MaxSources: 4},
+		{Kind: "preset", Preset: "ptb", Name: presetName("ptb"), IBurst: true},
 	} {
 		s.MinPoll, s.MaxPoll, s.Enabled, s.CreatedAt, s.UpdatedAt = 6, 10, true, now, now
 		if _, err := m.o.Store.CreateSource(s); err != nil {
@@ -188,6 +193,36 @@ func (m *Monitor) seed() error {
 		}
 	}
 	return m.o.Store.PutJSON(keySeeded, true)
+}
+
+func presetName(id string) string {
+	p, _ := config.PresetByID(id)
+	return p.Name
+}
+
+// renamePTB gives PTB preset sources that still carry the pre-1.0.1 default name the new name,
+// once per installation. Names the user chose stay as they are, also when chosen later.
+func (m *Monitor) renamePTB() error {
+	var done bool
+	if ok, err := m.o.Store.GetJSON(keyPTBRenamed, &done); err != nil || ok {
+		return err
+	}
+	srcs, err := m.o.Store.ListSources()
+	if err != nil {
+		return err
+	}
+	now := m.o.Now().UnixMilli()
+	for _, s := range srcs {
+		if s.Kind != "preset" || s.Preset != "ptb" || s.Name != config.OldPTBName {
+			continue
+		}
+		s.Name, s.UpdatedAt = config.PTBName, now
+		if err := m.o.Store.UpdateSource(s); err != nil {
+			return err
+		}
+		slog.Info("renamed the PTB source", "id", s.ID, "name", s.Name)
+	}
+	return m.o.Store.PutJSON(keyPTBRenamed, true)
 }
 
 // SetProc wires the supervisor (it calls back into Prepare and OnExit).

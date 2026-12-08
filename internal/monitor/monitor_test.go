@@ -219,10 +219,90 @@ func (h *harness) poll(d time.Duration) Status {
 
 // ---------------------------------------------------------------- tests
 
+// Installations from before 1.0.1 have the PTB source as "PTB Braunschweig": renamed once at start;
+// names the user chose stay, also the old name chosen again later.
+func TestRenamesOldPTBName(t *testing.T) {
+	h := newHarness(t)
+	start := func() {
+		t.Helper()
+		if _, err := New(Options{Store: h.st, Net: h.net, Chrony: chrony.Client{R: h.runner}, Paths: h.m.o.Paths,
+			Now: func() time.Time { return h.now }}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := func(id int64) store.Source {
+		t.Helper()
+		s, err := h.st.GetSource(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	set := func(id int64, n string) {
+		t.Helper()
+		s := name(id)
+		s.Name = n
+		if err := h.st.UpdateSource(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srcs, _ := h.st.ListSources()
+	ptb := srcs[1].ID
+	// A server source that happens to carry the old name is not the preset.
+	server, err := h.st.CreateSource(store.Source{Kind: "server", Address: "ntp.example.com", Name: "PTB Braunschweig",
+		IBurst: true, MinPoll: 6, MaxPoll: 10, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// State of a 1.0.0 installation: seeded with the old name, not yet renamed.
+	set(ptb, "PTB Braunschweig")
+	if err := h.st.DeleteKey(keyPTBRenamed); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Hour)
+	start()
+	if s := name(ptb); s.Name != "PTB (amtliche Zeit Deutschlands)" || s.UpdatedAt != h.now.UnixMilli() {
+		t.Fatalf("ptb = %+v", s)
+	}
+	if s := name(server.ID); s.Name != "PTB Braunschweig" {
+		t.Fatalf("server source renamed: %+v", s)
+	}
+
+	// Only once: the old name chosen again by the user stays.
+	set(ptb, "PTB Braunschweig")
+	start()
+	if s := name(ptb); s.Name != "PTB Braunschweig" {
+		t.Fatalf("renamed twice: %+v", s)
+	}
+}
+
+// A name the user gave the PTB source before 1.0.1 stays.
+func TestKeepsOwnPTBName(t *testing.T) {
+	h := newHarness(t)
+	srcs, _ := h.st.ListSources()
+	s := srcs[1]
+	s.Name = "Amtliche Zeit"
+	if err := h.st.UpdateSource(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.DeleteKey(keyPTBRenamed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{Store: h.st, Net: h.net, Chrony: chrony.Client{R: h.runner}, Paths: h.m.o.Paths,
+		Now: func() time.Time { return h.now }}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.st.GetSource(s.ID); got.Name != "Amtliche Zeit" {
+		t.Fatalf("own name changed: %+v", got)
+	}
+}
+
 func TestSeedsDefaultSources(t *testing.T) {
 	h := newHarness(t)
 	srcs := h.m.Sources()
-	if len(srcs) != 2 || srcs[0].Preset != "pool-de" || srcs[1].Preset != "ptb" || srcs[0].MaxSources != 4 {
+	if len(srcs) != 2 || srcs[0].Preset != "pool-de" || srcs[1].Preset != "ptb" || srcs[0].MaxSources != 4 ||
+		srcs[0].Name != "NTP-Pool Deutschland" || srcs[1].Name != "PTB (amtliche Zeit Deutschlands)" {
 		t.Fatalf("sources = %+v", srcs)
 	}
 	// A second start does not seed again.

@@ -266,7 +266,7 @@ new one added (`ip addr replace`, gratuitous ARP / unsolicited neighbour adverti
   "kind": "preset",
   "preset": "ptb",
   "address": "",
-  "name": "PTB Braunschweig",
+  "name": "PTB (amtliche Zeit Deutschlands)",
   "nts": false,
   "iburst": true,
   "prefer": true,
@@ -335,7 +335,7 @@ Static per app version.
 
 ```json
 [
-  { "id": "ptb", "name": "PTB Braunschweig", "pool": false,
+  { "id": "ptb", "name": "PTB (amtliche Zeit Deutschlands)", "pool": false,
     "servers": ["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"],
     "nts": false, "smear": false, "help": "Gesetzliche Zeit für Deutschland, Stratum 1." },
   { "id": "cloudflare", "name": "Cloudflare", "pool": false, "servers": ["time.cloudflare.com"],
@@ -349,7 +349,9 @@ Static per app version.
 ```
 
 Whether the PTB servers answer NTS is verified before 1.0 (then `nts: true`). On first start the app creates the
-sources `pool-de` and `ptb`; `min_sources` is 1.
+sources `pool-de` and `ptb`; `min_sources` is 1. Up to 1.0.0 the `ptb` preset was called „PTB Braunschweig“; at
+the first start of 1.0.1 a `ptb` source that still has exactly that name gets the new one (once; names the user
+chose stay).
 
 ## Server (NTP for the clients)
 

@@ -256,9 +256,16 @@ type Preset struct {
 	Help    string   `json:"help"`
 }
 
+// PTBName is the name of the PTB preset. Before 1.0.1 it was OldPTBName; sources that still carry
+// the old default are renamed once at start (monitor).
+const (
+	PTBName    = "PTB (amtliche Zeit Deutschlands)"
+	OldPTBName = "PTB Braunschweig"
+)
+
 // Presets is static per app version.
 var Presets = []Preset{
-	{ID: "ptb", Name: "PTB Braunschweig", Servers: []string{"ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"},
+	{ID: "ptb", Name: PTBName, Servers: []string{"ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"},
 		Help: "Gesetzliche Zeit für Deutschland, Stratum 1."},
 	{ID: "cloudflare", Name: "Cloudflare", Servers: []string{"time.cloudflare.com"}, NTS: true,
 		Help: "Anycast, unterstützt NTS."},

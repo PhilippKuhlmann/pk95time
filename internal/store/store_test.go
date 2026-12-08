@@ -32,6 +32,15 @@ func TestKV(t *testing.T) {
 	if ok, err := s.GetJSON("x", &v); !ok || err != nil || v.A != 7 {
 		t.Fatalf("get = %v %v %v", ok, err, v)
 	}
+	if err := s.DeleteKey("x"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.GetJSON("x", &v); ok || err != nil {
+		t.Fatalf("deleted = %v %v", ok, err)
+	}
+	if err := s.DeleteKey("x"); err != nil {
+		t.Fatalf("missing key: %v", err)
+	}
 	if err := s.Ping(); err != nil {
 		t.Fatal(err)
 	}
