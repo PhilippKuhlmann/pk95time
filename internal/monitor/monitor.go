@@ -255,6 +255,11 @@ func (m *Monitor) writeConfigLocked() error {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return err
 		}
+		// MkdirAll keeps the mode of an existing directory. chronyd refuses its command socket
+		// when the socket's directory is more open than 0770 ("Wrong permissions").
+		if err := os.Chmod(d, 0o750); err != nil {
+			return err
+		}
 		if m.o.Chown != nil {
 			if err := m.o.Chown(d); err != nil {
 				return err

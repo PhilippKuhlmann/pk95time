@@ -233,6 +233,31 @@ func TestSeedsDefaultSources(t *testing.T) {
 	}
 }
 
+// chronyd disables its command socket ("Wrong permissions") when the run directory is more open
+// than 0770, e.g. after main created run/tmp with 0755 and the run directory along with it.
+func TestPrepareFixesDirModes(t *testing.T) {
+	h := newHarness(t)
+	run := h.m.o.Paths.RunDir
+	if err := os.MkdirAll(filepath.Join(run, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range h.m.o.Paths.Dirs() {
+		fi, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&^0o770 != 0 {
+			t.Errorf("%s has mode %v", d, fi.Mode().Perm())
+		}
+	}
+}
+
 func TestUnconfiguredIsClientOnly(t *testing.T) {
 	h := newHarness(t)
 	if err := h.m.Prepare(); err != nil {

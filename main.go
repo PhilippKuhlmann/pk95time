@@ -103,6 +103,11 @@ func run() error {
 		Prepare: mon.Prepare, OnExit: mon.OnExit}
 	mon.SetProc(sup)
 
+	// The run directory holds chronyd's command socket and must not be more open than 0770;
+	// tmp below it holds the probes' directories, which chronyd enters as its own user.
+	if err := os.MkdirAll(env.RunDir, 0o750); err != nil {
+		return err
+	}
 	tmp := filepath.Join(env.RunDir, "tmp")
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
 		return err
