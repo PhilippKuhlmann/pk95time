@@ -284,7 +284,7 @@ new one added (`ip addr replace`, gratuitous ARP / unsolicited neighbour adverti
 - `servers[]`: live data from `chronyc -c -N sources`, `sourcestats` and `authdata`, one row per resolved server.
   `state`: `selected` | `candidate` | `outlier` | `falseticker` | `unusable` | `unreachable`. `reach` is the 8-bit
   reach register (255 = the last 8 polls answered). `offset_ms` is the adjusted last sample, positive = the source
-  is ahead; `error_ms` its error margin. `nts`: `null` without NTS, otherwise
+  is ahead; `error_ms` its error margin. `last_rx_s` is `null` while the server has never answered. `nts`: `null` without NTS, otherwise
   `{"ok": true, "cookies": 8, "ke_failures": 0}`.
 
 ### Routes
@@ -316,7 +316,7 @@ Source changes are written to chrony's `sourcedir` and take effect with `chronyc
 | `prefer` | bool, default `false` |
 | `max_sources` | `pool` only, 1–16, default 4 |
 | `min_poll` / `max_poll` | 4–17 (log2 seconds), `min_poll` ≤ `max_poll`, defaults 6 / 10 |
-| `enabled` | bool, default `true` |
+| `enabled` | bool, default `true`; `false` on the last enabled source → `422` on `enabled` |
 | count | at most 20 sources (`422` on `kind`) |
 
 ### `GET /api/sources/presets`
