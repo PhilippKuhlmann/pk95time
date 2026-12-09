@@ -47,6 +47,18 @@ jobs:
       - run: CGO_ENABLED=0 go build -o pk95time .
       - run: sudo ./scripts/smoke.sh ./pk95time
 
+  # The image itself, started like PK95 Core starts it (host network, default capabilities plus
+  # NET_ADMIN and NET_RAW). The smoke job above runs with full root rights, which hides what the
+  # app may not do in the container.
+  container:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo systemctl disable --now chrony systemd-timesyncd || true
+      - run: docker build -t pk95-time:smoke .
+      - run: ./scripts/smoke-container.sh pk95-time:smoke
+
   image:
     needs: test
     runs-on: ubuntu-latest
