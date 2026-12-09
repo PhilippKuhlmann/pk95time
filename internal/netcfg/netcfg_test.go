@@ -297,69 +297,74 @@ func udpLine(local string, inode int) string {
 
 const udpHeader = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n"
 
-func withSockets(t *testing.T, s *System, udp, udp6 string, fds map[string]string) {
+func withSockets(t *testing.T, s *System, udp, udp6 string) {
 	t.Helper()
 	for name, body := range map[string]string{"udp": udpHeader + udp, "udp6": udpHeader + udp6} {
 		if err := os.WriteFile(filepath.Join(s.Proc, "net", name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	dir := filepath.Join(s.Proc, "4242", "fd")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for fd, target := range fds {
-		if err := os.Symlink(target, filepath.Join(dir, fd)); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
+// There is no /proc/<pid> here on purpose: in the container the descriptors of chronyd (which
+// dropped its privileges) are unreadable without CAP_SYS_PTRACE, so nothing may depend on them.
 func TestForeignPort123(t *testing.T) {
 	s := newTestSystem(t, defaultAddrs(), nil)
 	withSockets(t, s,
-		udpLine("7B0200C0:007B", 1001)+ // 192.0.2.123:123, our chronyd
-			udpLine("0A0200C0:007B", 2002)+ // 192.0.2.10:123, PK95 AD's chronyd
+		udpLine("7B0200C0:007B", 1001)+ // 192.0.2.123:123, one socket
+			udpLine("7C0200C0:007B", 1002)+ // 192.0.2.124:123, two sockets (SO_REUSEPORT)
+			udpLine("7C0200C0:007B", 2002)+
+			udpLine("7D0200C0:007B", 1003)+ // 192.0.2.125:123, one socket listed twice
+			udpLine("7D0200C0:007B", 1003)+
 			udpLine("00000000:007B", 3003)+ // 0.0.0.0:123
 			udpLine("320200C0:0035", 4004), // 192.0.2.50:53
 		udpLine("B80D0120010005000000000023010000:007B", 5005)+ // 2001:db8:5:1::123
-			udpLine("0000000000000000FFFF00004D0200C0:007B", 6006), // ::ffff:192.0.2.77
-		map[string]string{"3": "socket:[1001]", "4": "pipe:[9]", "5": "/dev/null"})
+			udpLine("B80D0120010005000000000024010000:007B", 5006)+ // 2001:db8:5:1::124, two sockets
+			udpLine("B80D0120010005000000000024010000:007B", 5007)+
+			udpLine("0000000000000000FFFF00004D0200C0:007B", 6006)+ // ::ffff:192.0.2.77
+			udpLine("0000000000000000FFFF00007B0200C0:0035", 6007)) // ::ffff:192.0.2.123, port 53
 	for _, tc := range []struct {
-		addr string
-		pid  int
-		want bool
+		addr  string
+		bound bool
+		want  bool
 	}{
-		{"192.0.2.123", 4242, false}, // only our own socket
-		{"192.0.2.123", 0, true},     // our chronyd not running: everything is foreign
-		{"192.0.2.10", 4242, true},
-		{"192.0.2.124", 0, false}, // the wildcard socket does not count
-		{"192.0.2.50", 0, false},  // other port
-		{"2001:db8:5:1::123", 4242, true},
-		{"192.0.2.77", 0, true},      // v4-mapped in udp6
-		{"192.0.2.123", 9999, false}, // own sockets unreadable: cannot tell
+		{"192.0.2.123", true, false}, // only our own socket
+		{"192.0.2.123", false, true}, // our chronyd is not bound there
+		{"192.0.2.124", true, true},  // a second chronyd next to ours
+		{"192.0.2.125", true, false}, // the same socket twice
+		{"192.0.2.126", true, false}, // ours not open (yet); the wildcard socket does not count
+		{"192.0.2.126", false, false},
+		{"192.0.2.50", false, false}, // other port
+		{"2001:db8:5:1::123", true, false},
+		{"2001:db8:5:1::123", false, true},
+		{"2001:db8:5:1::124", true, true},
+		{"192.0.2.77", false, true}, // v4-mapped in udp6
 	} {
-		if got := s.ForeignPort123(ma(tc.addr), tc.pid); got != tc.want {
-			t.Errorf("%s pid %d = %v", tc.addr, tc.pid, got)
+		if got := s.ForeignPort123(ma(tc.addr), tc.bound); got != tc.want {
+			t.Errorf("%s bound %v = %v", tc.addr, tc.bound, got)
 		}
 	}
 }
 
 func TestDefaultsMainAddressLast(t *testing.T) {
 	s := newTestSystem(t, defaultAddrs(), nil)
-	withSockets(t, s, udpLine("0A0200C0:007B", 2002), "", nil)
-	d := s.Defaults(context.Background(), "", nil, false, 0)
+	withSockets(t, s, udpLine("0A0200C0:007B", 2002), "")
+	d := s.Defaults(context.Background(), "", nil, false, nil)
 	if strings.Join(d.HostIPs, " ") != "198.51.100.7 2001:db8:5:1::10 192.0.2.10" || d.ExistingIPv4 != "198.51.100.7" {
 		t.Fatalf("defaults = %+v", d)
 	}
 	// The only other IPv4 address is held on port 123 too: no suggestion.
-	withSockets(t, s, udpLine("0A0200C0:007B", 2002)+udpLine("076433C6:007B", 7007), "", nil)
-	if d := s.Defaults(context.Background(), "", nil, false, 0); d.ExistingIPv4 != "" {
+	withSockets(t, s, udpLine("0A0200C0:007B", 2002)+udpLine("076433C6:007B", 7007), "")
+	if d := s.Defaults(context.Background(), "", nil, false, nil); d.ExistingIPv4 != "" {
 		t.Fatalf("held suggestion = %+v", d)
+	}
+	// The socket there is our own chronyd's: the address in use stays the suggestion.
+	if d := s.Defaults(context.Background(), "", nil, false, []netip.Addr{ma("198.51.100.7")}); d.ExistingIPv4 != "198.51.100.7" {
+		t.Fatalf("own address = %+v", d)
 	}
 	// Only the main address: nothing to suggest for "existing".
 	one := newTestSystem(t, map[string][]netip.Prefix{"eth0": {mp("192.0.2.10/24")}}, nil)
-	if d := one.Defaults(context.Background(), "", nil, false, 0); d.ExistingIPv4 != "" || strings.Join(d.HostIPs, " ") != "192.0.2.10" {
+	if d := one.Defaults(context.Background(), "", nil, false, nil); d.ExistingIPv4 != "" || strings.Join(d.HostIPs, " ") != "192.0.2.10" {
 		t.Fatalf("main only = %+v", d)
 	}
 }

@@ -83,9 +83,17 @@ turn it off. A test bind would succeed for the same reason, so the app looks at 
 
 - `/proc/net/udp` and `udp6`: every socket whose local address is exactly `<address>:123` (v4-mapped entries in
   `udp6` count as IPv4; wildcard sockets do not count, see above).
-- Its socket inode is compared with the `socket:[N]` links in `/proc/<pid>/fd` of our own chronyd. Before a start
-  (the supervisor only prepares the configuration while chronyd is not running) every such socket is foreign. If the
-  fd directory cannot be read, nothing is treated as foreign, to avoid withdrawing our own address.
+- The sockets are counted. chronyd opens one server socket per `bindaddress`, and `SO_REUSEPORT` sockets each have
+  their own line. On an address our chronyd was started on, one socket is ours and a second one is foreign; on any
+  other address, and before a start (chronyd is not running then), every socket is foreign.
+- 1.0.2 compared the socket inodes with the links in `/proc/<pid>/fd` of our chronyd instead. Reading them takes
+  `CAP_SYS_PTRACE`, because chronyd drops its privileges. The container does not have it, so 1.0.2 took its own
+  chronyd for a foreign one and restarted it every minute. The count needs no privilege, so the app behaves the same
+  in the container and as full root.
+- Limit of the count: if our chronyd has no socket on an address it was started on, a single foreign one there passes
+  for ours. That is the case while chronyd is down (the check before the next start finds it), after a failed bind
+  (reported as `port_in_use` through chronyd's log) and for a family without any network in `allow` (chronyd opens
+  that socket only when a network is allowed; it would answer nobody there, so no requests are split).
 - A held address is left out of `bindaddress`, the status shows `port_in_use` with the message, and
   `time.port_in_use` fires once. The check runs before every chronyd start and on every 60 s tick; when the other
   socket is gone, chronyd restarts with the address. `network/check` and `PUT /api/network` refuse a new address
@@ -159,3 +167,8 @@ client-only, clean shutdown. The job removes Ubuntu's AppArmor profile for `/usr
 chrony's standard paths, so chronyd could not read a config in a temp directory. Inside the image chronyd runs under
 the container's profile and is not affected; running the binary directly on an Ubuntu host would need the same step
 or the data directory below `/var/lib/chrony`.
+
+The CI job `container` (`scripts/smoke-container.sh`) runs the image like PK95 Core does: host network, root, Docker's
+default capabilities plus `NET_ADMIN` and `NET_RAW`. It first makes sure that chronyd's descriptors are unreadable
+there, then expects the same chronyd pid over at least two address checks, and finally starts a second chronyd on the
+same address, which the app must find and give way to.

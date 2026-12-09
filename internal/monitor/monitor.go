@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ import (
 // Net is what the monitor needs from netcfg (a fake in tests).
 type Net interface {
 	Info() (netcfg.Info, error)
-	Defaults(ctx context.Context, defaultIP string, own []netip.Addr, probe bool, pid int) netcfg.Defaults
+	Defaults(ctx context.Context, defaultIP string, own []netip.Addr, probe bool, bound []netip.Addr) netcfg.Defaults
 	Check(ctx context.Context, ip, mode string, own []netip.Addr) netcfg.CheckResult
 	Conflict(ctx context.Context, iface string, a netip.Addr) (string, bool)
 	Present(a netip.Addr) bool
@@ -34,9 +35,9 @@ type Net interface {
 	Remove(ctx context.Context, iface string, a netip.Addr, bits int) error
 	Listening(a netip.Addr) bool
 	PortFree(a netip.Addr) (bool, error)
-	// ForeignPort123 reports whether another process (not pid, our chronyd) has a UDP socket
-	// bound to exactly a:123.
-	ForeignPort123(a netip.Addr, pid int) bool
+	// ForeignPort123 reports whether another process than our chronyd has a UDP socket bound to
+	// exactly a:123. bound: our chronyd was started on a, so one socket there is its own.
+	ForeignPort123(a netip.Addr, bound bool) bool
 }
 
 // Proc is the chronyd supervisor.
@@ -95,7 +96,11 @@ type Monitor struct {
 
 	// what the running chronyd was configured with
 	renderedServe bool
+	renderedV4    string
 	renderedV6    string
+	// bound are the server addresses of the last chronyd start. Only Prepare sets it: the
+	// configuration is also rewritten while chronyd runs, its sockets do not change then.
+	bound []netip.Addr
 
 	// server address state
 	forceClientOnly bool              // chronyd could not open any server socket
@@ -292,19 +297,34 @@ func (m *Monitor) desiredLocked() (serve bool, v4, v6 string) {
 func (m *Monitor) Prepare() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.refreshHeldLocked(0)
-	return m.writeConfigLocked()
+	m.bound = nil
+	m.refreshHeldLocked()
+	if err := m.writeConfigLocked(); err != nil {
+		return err
+	}
+	if m.renderedServe {
+		for _, s := range []string{m.renderedV4, m.renderedV6} {
+			if a, ok := parseAddr(s); ok {
+				m.bound = append(m.bound, a)
+			}
+		}
+	}
+	return nil
 }
 
-// refreshHeldLocked checks the server addresses for UDP port 123 sockets of other processes
-// (pid: our chronyd, 0 when it is not running). chrony binds with SO_REUSEPORT, so a second
-// daemon on the same address does not fail but takes part of the requests; for Windows domain
-// members that must come signed from PK95 AD's chrony.
-func (m *Monitor) refreshHeldLocked(pid int) {
+// foreignLocked reports whether another process answers port 123 on a.
+func (m *Monitor) foreignLocked(a netip.Addr) bool {
+	return m.o.Net.ForeignPort123(a, containsAddr(m.bound, a))
+}
+
+// refreshHeldLocked checks the server addresses for UDP port 123 sockets of other processes.
+// chrony binds with SO_REUSEPORT, so a second daemon on the same address does not fail but takes
+// part of the requests; for Windows domain members that must come signed from PK95 AD's chrony.
+func (m *Monitor) refreshHeldLocked() {
 	held := map[string]bool{}
 	if m.network.Configured() && m.server.Enabled {
 		for _, a := range m.ownAddrsLocked() {
-			if m.o.Net.ForeignPort123(a, pid) {
+			if m.foreignLocked(a) {
 				held[a.String()] = true
 			}
 		}
@@ -348,7 +368,7 @@ func (m *Monitor) writeConfigLocked() error {
 		chrony.RenderSources(m.sources), 0o644); err != nil {
 		return err
 	}
-	m.renderedServe, m.renderedV6 = serve, v6
+	m.renderedServe, m.renderedV4, m.renderedV6 = serve, v4, v6
 	return nil
 }
 
@@ -459,7 +479,7 @@ func (m *Monitor) Defaults(ctx context.Context) netcfg.Defaults {
 	m.defaultsMu.Lock()
 	cached, at := m.defaults, m.defaultsAt
 	m.defaultsMu.Unlock()
-	d := m.o.Net.Defaults(ctx, m.o.DefaultIP, own, false, m.chronydPID())
+	d := m.o.Net.Defaults(ctx, m.o.DefaultIP, own, false, m.boundAddrs())
 	if d.IPv4 != "" { // operator value
 		return d
 	}
@@ -483,26 +503,31 @@ func (m *Monitor) Defaults(ctx context.Context) netcfg.Defaults {
 func (m *Monitor) refreshDefaults(own []netip.Addr) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	d := m.o.Net.Defaults(ctx, m.o.DefaultIP, own, true, m.chronydPID())
+	d := m.o.Net.Defaults(ctx, m.o.DefaultIP, own, true, m.boundAddrs())
 	m.defaultsMu.Lock()
 	m.defaults, m.defaultsAt = d, m.o.Now()
 	m.defaultsMu.Unlock()
 }
 
-// chronydPID returns the pid of our chronyd (0 if not running). Not under m.mu (lock order).
-func (m *Monitor) chronydPID() int {
-	if m.proc == nil {
-		return 0
-	}
-	st, _ := m.proc.Snapshot()
-	return st.PID
+// boundAddrs returns the server addresses our chronyd was started on.
+func (m *Monitor) boundAddrs() []netip.Addr {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.bound)
+}
+
+// foreign is foreignLocked for callers that do not hold m.mu.
+func (m *Monitor) foreign(a netip.Addr) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.foreignLocked(a)
 }
 
 // CheckAddress runs GET /api/network/check. An address on which another process answers port
 // 123 is not ok: chrony would share it (SO_REUSEPORT) instead of failing.
 func (m *Monitor) CheckAddress(ctx context.Context, ip, mode string) netcfg.CheckResult {
 	res := m.o.Net.Check(ctx, ip, mode, m.OwnAddrs())
-	if a, err := netip.ParseAddr(res.IP); res.OK && err == nil && m.o.Net.ForeignPort123(a, m.chronydPID()) {
+	if a, err := netip.ParseAddr(res.IP); res.OK && err == nil && m.foreign(a) {
 		res.OK, res.PortInUse, res.Message = false, true, netcfg.HeldMessage(a)
 	}
 	return res
@@ -522,10 +547,9 @@ func (m *Monitor) ValidateNetwork(n config.Network) map[string]string {
 		return errs
 	}
 	own := m.OwnAddrs()
-	pid := m.chronydPID()
 	// A new address on which another process answers port 123 is refused. The current address
 	// stays editable (e.g. dns_name); the runtime check reports it as port_in_use.
-	held := func(a netip.Addr) bool { return !containsAddr(own, a) && m.o.Net.ForeignPort123(a, pid) }
+	held := func(a netip.Addr) bool { return !containsAddr(own, a) && m.foreign(a) }
 	a4, err := netip.ParseAddr(n.IPv4)
 	switch {
 	case n.IPv4 == "":
@@ -882,23 +906,22 @@ func (m *Monitor) checkAddresses(ctx context.Context, now time.Time) {
 
 	// Snapshot before taking m.mu: the supervisor holds its lock while it calls Prepare, which
 	// takes m.mu, so the opposite order could deadlock.
-	var proc chrony.ProcState
 	var bind chrony.BindState
 	if m.proc != nil {
-		proc, bind = m.proc.Snapshot()
+		_, bind = m.proc.Snapshot()
 	}
 
 	// Restart chronyd when what it should serve differs from what it was started with, or a
 	// port conflict may be gone.
 	m.mu.Lock()
-	m.refreshHeldLocked(proc.PID)
+	m.refreshHeldLocked()
 	restart := false
 	serve, _, v6 := m.desiredLocked()
 	if m.forceClientOnly && !now.Before(m.retryAt) {
 		free := true
 		for _, a := range m.ownAddrsLocked() {
 			// The test bind succeeds next to a chronyd (SO_REUSEPORT); /proc shows it.
-			if ok, _ := m.o.Net.PortFree(a); (!ok || m.o.Net.ForeignPort123(a, proc.PID)) && a.Is4() {
+			if ok, _ := m.o.Net.PortFree(a); (!ok || m.foreignLocked(a)) && a.Is4() {
 				free = false
 			}
 		}
