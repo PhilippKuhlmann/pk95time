@@ -28,7 +28,7 @@ func (f *fakeNet) Info() (netcfg.Info, error) {
 		Subnet4: netip.MustParsePrefix("192.0.2.0/24"), Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:5:1::/64")},
 		HostIPs: []netip.Addr{netip.MustParseAddr("192.0.2.10")}}, nil
 }
-func (f *fakeNet) Defaults(context.Context, string, []netip.Addr, bool, int) netcfg.Defaults {
+func (f *fakeNet) Defaults(context.Context, string, []netip.Addr, bool, []netip.Addr) netcfg.Defaults {
 	return netcfg.Defaults{Interface: "eth0", Subnet4: "192.0.2.0/24", Prefixes6: []string{}, HostIPs: []string{"192.0.2.10"}}
 }
 func (f *fakeNet) Check(_ context.Context, ip, _ string, _ []netip.Addr) netcfg.CheckResult {
@@ -43,7 +43,7 @@ func (f *fakeNet) Ensure(_ context.Context, _ string, a netip.Addr, _ int) error
 func (f *fakeNet) Remove(context.Context, string, netip.Addr, int) error { return nil }
 func (f *fakeNet) Listening(netip.Addr) bool                             { return true }
 func (f *fakeNet) PortFree(netip.Addr) (bool, error)                     { return true, nil }
-func (f *fakeNet) ForeignPort123(a netip.Addr, _ int) bool               { return f.foreign[a] }
+func (f *fakeNet) ForeignPort123(a netip.Addr, _ bool) bool              { return f.foreign[a] }
 
 type okRunner struct{}
 

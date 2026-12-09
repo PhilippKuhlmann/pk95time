@@ -6,7 +6,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,7 +27,7 @@ type fakeNet struct {
 	conflict  map[netip.Addr]bool
 	portFree  bool
 	foreign   map[netip.Addr]bool // another process on a:123
-	foreignPI []int               // pids passed to ForeignPort123
+	ours      map[netip.Addr]bool // sockets of our chronyd (fakeProc)
 	ensured   []netip.Addr
 	removed   []netip.Addr
 }
@@ -39,12 +38,12 @@ func newFakeNet() *fakeNet {
 			Subnet4: netip.MustParsePrefix("192.0.2.0/24"), Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:5:1::/64")},
 			HostIPs: []netip.Addr{netip.MustParseAddr("192.0.2.10")}},
 		present: map[netip.Addr]bool{}, listening: map[netip.Addr]bool{}, conflict: map[netip.Addr]bool{},
-		foreign: map[netip.Addr]bool{},
+		foreign: map[netip.Addr]bool{}, ours: map[netip.Addr]bool{},
 	}
 }
 
 func (f *fakeNet) Info() (netcfg.Info, error) { return f.info, nil }
-func (f *fakeNet) Defaults(_ context.Context, defaultIP string, _ []netip.Addr, _ bool, _ int) netcfg.Defaults {
+func (f *fakeNet) Defaults(_ context.Context, defaultIP string, _ []netip.Addr, _ bool, _ []netip.Addr) netcfg.Defaults {
 	return netcfg.Defaults{Interface: "eth0", IPv4: defaultIP}
 }
 func (f *fakeNet) Check(_ context.Context, ip, _ string, _ []netip.Addr) netcfg.CheckResult {
@@ -87,11 +86,22 @@ func (f *fakeNet) PortFree(netip.Addr) (bool, error) {
 	defer f.mu.Unlock()
 	return f.portFree, nil
 }
-func (f *fakeNet) ForeignPort123(a netip.Addr, pid int) bool {
+
+// ForeignPort123 counts sockets like netcfg: what it says depends on the monitor knowing where its
+// own chronyd is bound.
+func (f *fakeNet) ForeignPort123(a netip.Addr, bound bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.foreignPI = append(f.foreignPI, pid)
-	return f.foreign[a]
+	n := 0
+	for _, there := range []bool{f.foreign[a], f.ours[a]} {
+		if there {
+			n++
+		}
+	}
+	if bound {
+		return n > 1
+	}
+	return n > 0
 }
 func (f *fakeNet) setForeign(a string, v bool) {
 	f.mu.Lock()
@@ -106,13 +116,38 @@ type fakeProc struct {
 	restarts int
 }
 
-func (p *fakeProc) Start() error  { p.state = "running"; return p.m.Prepare() }
-func (p *fakeProc) Stop(s string) { p.state = s }
+func (p *fakeProc) Start() error  { p.state = "running"; return p.launch() }
+func (p *fakeProc) Stop(s string) { p.state = s; p.sockets("") }
+
+// launch is the supervisor's start: our old chronyd is gone, Prepare runs, the new one binds what
+// the configuration says.
+func (p *fakeProc) launch() error {
+	p.sockets("")
+	if err := p.m.Prepare(); err != nil {
+		return err
+	}
+	conf, err := os.ReadFile(p.m.o.Paths.Conf)
+	p.sockets(string(conf))
+	return err
+}
+
+func (p *fakeProc) sockets(conf string) {
+	n := p.m.o.Net.(*fakeNet)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	clear(n.ours)
+	for _, l := range strings.Split(conf, "\n") {
+		if a, ok := strings.CutPrefix(l, "bindaddress "); ok {
+			n.ours[netip.MustParseAddr(a)] = true
+		}
+	}
+}
+
 func (p *fakeProc) Restart() error {
 	p.restarts++
 	p.state = "running"
 	p.bind = chrony.BindState{Errors: map[string]string{}}
-	return p.m.Prepare()
+	return p.launch()
 }
 func (p *fakeProc) Snapshot() (chrony.ProcState, chrony.BindState) {
 	return chrony.ProcState{State: p.state, PID: 4242, Version: "4.6.1"}, p.bind
@@ -434,9 +469,6 @@ func TestHeldAddressIsNotBound(t *testing.T) {
 	if conf := readConf(t, h); !strings.Contains(conf, "port 0\n") || strings.Contains(conf, "bindaddress 192.0.2.123") {
 		t.Fatalf("held address bound:\n%s", conf)
 	}
-	if !slices.Contains(h.net.foreignPI, 0) {
-		t.Fatalf("Prepare must check without an own chronyd: %v", h.net.foreignPI)
-	}
 	st := h.poll(time.Second)
 	if st.Server.State != "port_in_use" || st.Server.IPv4.Error != heldMsg || st.Server.IPv4.Listening {
 		t.Fatalf("server = %+v %+v", st.Server, st.Server.IPv4)
@@ -454,6 +486,54 @@ func TestHeldAddressIsNotBound(t *testing.T) {
 	}
 }
 
+// Our own chronyd's sockets are not foreign: no restart at the minute checks, also after the
+// configuration was rewritten while chronyd runs, and its addresses pass network/check.
+func TestOwnChronydIsNotForeign(t *testing.T) {
+	h := newHarness(t)
+	if err := h.m.SetNetwork(context.Background(),
+		config.Network{IPMode: "managed", IPv4: "192.0.2.123", IPv6: "2001:db8:5:1::123"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []string{"192.0.2.123", "2001:db8:5:1::123"} {
+		h.net.listening[netip.MustParseAddr(a)] = true
+		if !h.net.ours[netip.MustParseAddr(a)] {
+			t.Fatalf("chronyd not bound to %s:\n%s", a, readConf(t, h))
+		}
+	}
+	restarts := h.proc.restarts
+	for i := range 4 {
+		if st := h.poll(61 * time.Second); st.Server.State != "serving" || h.proc.restarts != restarts {
+			t.Fatalf("check %d: server %+v, restarts %d, want %d", i, st.Server, h.proc.restarts, restarts)
+		}
+		h.m.mu.Lock()
+		err := h.m.writeConfigLocked()
+		h.m.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, a := range []string{"192.0.2.123", "2001:db8:5:1::123"} {
+		if res := h.m.CheckAddress(context.Background(), a, "managed"); !res.OK || res.PortInUse {
+			t.Fatalf("own address %s = %+v", a, res)
+		}
+	}
+	if h.ev.count("time.port_in_use") != 0 {
+		t.Fatalf("events = %+v", h.ev.evs)
+	}
+
+	// After a move, what is left on the old address is foreign.
+	if err := h.m.SetNetwork(context.Background(), config.Network{IPMode: "managed", IPv4: "192.0.2.124"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := h.m.CheckAddress(context.Background(), "192.0.2.123", "managed"); !res.OK {
+		t.Fatalf("old address, free = %+v", res)
+	}
+	h.net.setForeign("192.0.2.123", true)
+	if res := h.m.CheckAddress(context.Background(), "192.0.2.123", "managed"); res.OK || !res.PortInUse {
+		t.Fatalf("old address, held = %+v", res)
+	}
+}
+
 // The other daemon appears while PK95 Time serves: the minute check sees its socket (our own
 // chronyd's sockets do not count) and withdraws the address; when it is gone, serving resumes.
 func TestHeldAtRuntimeAndBack(t *testing.T) {
@@ -466,9 +546,6 @@ func TestHeldAtRuntimeAndBack(t *testing.T) {
 	restarts := h.proc.restarts
 	h.net.setForeign("192.0.2.123", true)
 	st = h.poll(61 * time.Second)
-	if !slices.Contains(h.net.foreignPI, 4242) {
-		t.Fatalf("the poll must pass our chronyd's pid: %v", h.net.foreignPI)
-	}
 	if h.proc.restarts != restarts+1 || !strings.Contains(readConf(t, h), "port 0\n") {
 		t.Fatalf("not withdrawn: restarts %d\n%s", h.proc.restarts, readConf(t, h))
 	}
@@ -550,7 +627,7 @@ func TestPortInUseAndRecovery(t *testing.T) {
 	h.poll(time.Second)
 	// chronyd could not open any server socket and exited.
 	h.m.OnExit(chrony.BindState{Fatal: true, Errors: map[string]string{"192.0.2.123": "x"}})
-	if err := h.m.Prepare(); err != nil { // the supervisor's restart
+	if err := h.proc.launch(); err != nil { // the supervisor's restart
 		t.Fatal(err)
 	}
 	conf, _ := os.ReadFile(h.m.o.Paths.Conf)
@@ -593,7 +670,7 @@ func TestPortInUseAndRecovery(t *testing.T) {
 
 	// chronyd exits fatally again: the next restart waits 2 minutes.
 	h.m.OnExit(chrony.BindState{Fatal: true, Errors: map[string]string{"192.0.2.123": "x"}})
-	if err := h.m.Prepare(); err != nil {
+	if err := h.proc.launch(); err != nil {
 		t.Fatal(err)
 	}
 	h.poll(61 * time.Second)

@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -84,6 +85,8 @@ type System struct {
 	Addrs func() (map[string][]netip.Prefix, error) // interface → addresses
 	// BindProbe binds ip:123/udp like chronyd (SO_REUSEADDR, freebind) and closes it again.
 	BindProbe func(ip netip.Addr) error
+
+	probeMu sync.Mutex // keeps our own test bind out of ForeignPort123's count
 }
 
 // NewSystem returns the real system.
@@ -219,9 +222,9 @@ func (s *System) Info() (Info, error) {
 }
 
 // Defaults builds the defaults object. defaultIP is PK95TIME_DEFAULT_IP; without it the next
-// 10 addresses after the LXC's own are probed with arping -D (skipped when probe is false). pid
-// is our chronyd (0: not running), whose sockets do not count as foreign.
-func (s *System) Defaults(ctx context.Context, defaultIP string, own []netip.Addr, probe bool, pid int) Defaults {
+// 10 addresses after the LXC's own are probed with arping -D (skipped when probe is false). bound
+// are the addresses our chronyd was started on (see ForeignPort123).
+func (s *System) Defaults(ctx context.Context, defaultIP string, own []netip.Addr, probe bool, bound []netip.Addr) Defaults {
 	info, _ := s.Info()
 	d := Defaults{Interface: info.Interface, Prefixes6: []string{}, HostIPs: []string{}}
 	if info.Subnet4.IsValid() {
@@ -245,7 +248,7 @@ func (s *System) Defaults(ctx context.Context, defaultIP string, own []netip.Add
 		d.HostIPs = append(d.HostIPs, main.String())
 	}
 	for _, a := range info.HostIPs {
-		if a.Is4() && a != main && !s.ForeignPort123(a, pid) {
+		if a.Is4() && a != main && !s.ForeignPort123(a, contains(bound, a)) {
 			d.ExistingIPv4 = a.String()
 			break
 		}
@@ -328,7 +331,7 @@ func (s *System) Check(ctx context.Context, ip, mode string, own []netip.Addr) C
 	}
 	res.OK = true
 	if !contains(own, a) {
-		if err := s.BindProbe(a); err != nil && errors.Is(err, errAddrInUse) {
+		if err := s.testBind(a); err != nil && errors.Is(err, errAddrInUse) {
 			res.PortInUse = true
 			res.Message = fmt.Sprintf("Port 123 auf %s ist belegt.", a)
 		}
@@ -550,55 +553,31 @@ func (s *System) udpSockets() []udpSocket {
 	return out
 }
 
-// socketInodes returns the inodes of the sockets process pid has open; false if its file
-// descriptors cannot be read.
-func (s *System) socketInodes(pid int) (map[uint64]bool, bool) {
-	out := map[uint64]bool{}
-	if pid <= 0 {
-		return out, true
-	}
-	dir := filepath.Join(s.Proc, strconv.Itoa(pid), "fd")
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, false
-	}
-	for _, e := range ents {
-		l, err := os.Readlink(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		if v, ok := strings.CutPrefix(l, "socket:["); ok {
-			if n, err := strconv.ParseUint(strings.TrimSuffix(v, "]"), 10, 64); err == nil {
-				out[n] = true
-			}
-		}
-	}
-	return out, true
-}
-
-// ForeignPort123 reports whether a UDP socket of another process is bound to exactly a:123. pid
-// is our chronyd (0: not running); its sockets do not count. chrony sets SO_REUSEPORT on Linux,
-// so a second chronyd binds the same address without an error and the kernel splits the
-// requests between both: a test bind cannot see that, /proc/net/udp can. Sockets on the
-// wildcard address do not count (the kernel prefers the specific bind). When our chronyd's
-// sockets cannot be read, nothing counts as foreign.
-func (s *System) ForeignPort123(a netip.Addr, pid int) bool {
-	var own map[uint64]bool
+// ForeignPort123 reports whether a UDP socket of another process is bound to exactly a:123. bound
+// says whether our chronyd was started with a as a bind address. chrony sets SO_REUSEPORT on
+// Linux, so a second chronyd binds the same address without an error and the kernel splits the
+// requests between both: a test bind cannot see that, /proc/net/udp can, because every socket has
+// its own line there. Sockets on the wildcard address do not count (the kernel prefers the
+// specific bind).
+//
+// The sockets are counted, not matched to a process: chronyd opens one server socket per bind
+// address, so one socket on a bound address is ours and a second one is foreign. Which process
+// owns a socket is only visible in /proc/<pid>/fd, and reading the links of chronyd, which
+// dropped its privileges, takes CAP_SYS_PTRACE. The container does not have it.
+func (s *System) ForeignPort123(a netip.Addr, bound bool) bool {
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	// By inode: the kernel may list a socket twice when the table changes between two reads.
+	inodes := map[uint64]bool{}
 	for _, so := range s.udpSockets() {
-		if so.port != 123 || so.addr != a {
-			continue
-		}
-		if own == nil {
-			var ok bool
-			if own, ok = s.socketInodes(pid); !ok {
-				return false
-			}
-		}
-		if !own[so.inode] {
-			return true
+		if so.port == 123 && so.addr == a {
+			inodes[so.inode] = true
 		}
 	}
-	return false
+	if bound {
+		return len(inodes) > 1
+	}
+	return len(inodes) > 0
 }
 
 // ParseProcAddr decodes a local_address of /proc/net/udp(6) ("7B0200C0:007B"); the address words
@@ -623,9 +602,15 @@ func ParseProcAddr(s string) (netip.Addr, int, bool) {
 	return a.Unmap(), int(port), true
 }
 
+func (s *System) testBind(a netip.Addr) error {
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	return s.BindProbe(a)
+}
+
 // PortFree tries to bind a:123 like chronyd does.
 func (s *System) PortFree(a netip.Addr) (bool, error) {
-	err := s.BindProbe(a)
+	err := s.testBind(a)
 	if err == nil {
 		return true, nil
 	}
