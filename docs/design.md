@@ -91,8 +91,9 @@ turn it off. A test bind would succeed for the same reason, so the app looks at 
   chronyd for a foreign one and restarted it every minute. The count needs no privilege, so the app behaves the same
   in the container and as full root.
 - Limit of the count: if our chronyd has no socket on an address it was started on, a single foreign one there passes
-  for ours. That is the case while chronyd is down (the check before the next start finds it) and after a failed bind
-  (reported as `port_in_use` through chronyd's log).
+  for ours. That is the case while chronyd is down (the check before the next start finds it), after a failed bind
+  (reported as `port_in_use` through chronyd's log) and for a family without any network in `allow` (chronyd opens
+  that socket only when a network is allowed; it would answer nobody there, so no requests are split).
 - A held address is left out of `bindaddress`, the status shows `port_in_use` with the message, and
   `time.port_in_use` fires once. The check runs before every chronyd start and on every 60 s tick; when the other
   socket is gone, chronyd restarts with the address. `network/check` and `PUT /api/network` refuse a new address
