@@ -1,32 +1,58 @@
 # PK95 Time
 
-Interner Zeitserver für das Heimnetz: Die App betreibt [chrony](https://chrony-project.org/) als NTP-Server, holt die
-Zeit von öffentlichen Quellen (PTB, NTP-Pool, Cloudflare mit NTS …) und gibt sie an die Geräte im LAN weiter. Sie
-läuft als App unter [PK95 Core](https://github.com/PhilippKuhlmann/pk95core) (Modul „Zeit“) oder eigenständig, dann
-nur mit API.
+Zeitserver für das Heimnetz und kleine Büros: PK95 Time betreibt [chrony](https://chrony-project.org/) als NTP-Server,
+holt die Zeit von öffentlichen Quellen (PTB, NTP-Pool, Cloudflare mit NTS …) und gibt sie an Rechner, Server, NAS und
+Router im LAN weiter.
 
-- Image: `ghcr.io/philippkuhlmann/pk95-time` (amd64 und arm64)
-- API: Port 8123, Beschreibung in [docs/api.md](docs/api.md), Aufbau in [docs/design.md](docs/design.md)
-- Netzwerk: `network_mode: host` mit `NET_ADMIN` und `NET_RAW`; der NTP-Server bekommt eine eigene Adresse im LAN
-  (Port 123/udp)
+Teil von PK95 – läuft eigenständig oder unter [PK95 Core](https://github.com/PhilippKuhlmann/pk95core).
 
-## Funktionsumfang
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
+  <img alt="PK95 Time: Übersicht mit Synchronisation, Abweichung der Host-Uhr und Zeitserver" src="docs/screenshots/overview-light.png">
+</picture>
 
-- **Zeitquellen:** Vorlagen für PTB (amtliche Zeit Deutschlands), NTP-Pool Deutschland, Cloudflare (NTS) und Google (verschmierte
-  Schaltsekunden), dazu eigene Server und Pools. Je Quelle NTS, `iburst`, `prefer` und Abfrageintervall. Eine Quelle
-  lässt sich vor dem Anlegen testen (Erreichbarkeit, Stratum, Abweichung, Laufzeit, NTS). Änderungen gelten ohne
-  Neustart von chronyd.
-- **Server-Adresse:** eigene IPv4-Adresse (und optional IPv6) für den NTP-Server, entweder von der App angelegt
-  („verwaltet“, mit Prüfung auf Adresskonflikte per ARP bzw. Neighbor Discovery) oder schon im LXC vorhanden. Bis die
-  Adresse eingerichtet ist, läuft chronyd nur als Client.
-- **Zugriff:** erlaubte und gesperrte Netze (Vorgabe: private IPv4-Netze, ULA und Link-Local), Ratenbegrenzung,
-  lokaler Stratum als Rückfall, wenn keine Quelle erreichbar ist.
-- **Clients:** Liste der Geräte, die die Zeit abfragen, mit Anfragen, verworfenen Anfragen und Intervall; Namen
-  optional per Reverse-DNS.
-- **Statistik:** Abweichung, Frequenz und Anfragen für 24 Stunden, 7, 30 und 90 Tage.
-- **Clients einrichten:** Server-Adresse, DNS-Name und Bereitschaft für die Anleitung im Core-Modul.
-- **Ereignisse an PK95 Core:** synchron / nicht synchron, Quelle nicht erreichbar / wieder erreichbar, Abweichung
-  hoch / wieder normal, Port 123 belegt, Server aktiv, Adresskonflikt.
+## Funktionen
+
+- **Zeitquellen:** Vorlagen für die PTB (amtliche Zeit Deutschlands), den NTP-Pool Deutschland, Cloudflare (mit NTS)
+  und Google, dazu eigene Server und Pools. Jede Quelle lässt sich vor dem Anlegen testen (Erreichbarkeit, Stratum,
+  Abweichung, Laufzeit, NTS); Änderungen gelten ohne Neustart.
+- **Eigene Server-Adresse:** Der NTP-Server bekommt eine eigene IPv4-Adresse (optional auch IPv6) im LAN. PK95 Time
+  legt sie selbst an und prüft vorher, ob ein anderes Gerät sie schon nutzt – oder nimmt eine Adresse, die in Proxmox
+  schon am LXC eingerichtet ist.
+- **Verträgt sich mit PK95 AD:** Antwortet auf einer Adresse schon ein anderer Zeitdienst (etwa der von PK95 AD),
+  lehnt PK95 Time sie ab, statt sich die Anfragen mit ihm zu teilen.
+- **Zugriff:** erlaubte und gesperrte Netze (Vorgabe: private IPv4-Netze, ULA und Link-Local), Ratenlimit und eine
+  lokale Rückfallebene, wenn keine Quelle erreichbar ist.
+- **Clients:** welche Geräte die Zeit abfragen, wie oft, und welche Anfragen das Ratenlimit abgewiesen hat; Namen
+  auf Wunsch per Reverse-DNS.
+- **Statistik:** Abweichung der Uhr und Anfragen über 24 Stunden, 7, 30 und 90 Tage.
+- **Anleitungen (unter PK95 Core):** wie Windows, Linux, macOS und Router die Zeit von PK95 Time holen, mit der
+  eigenen Adresse und dem DNS-Namen; ein Klick legt den Eintrag in PK95 DNS an.
+- **Meldungen:** an PK95 Core, wenn die Uhr nicht mehr synchron ist, eine Quelle ausfällt, die Abweichung zu groß
+  wird oder Port 123 belegt ist.
+
+## Screenshots
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/sources-dark.png">
+  <img alt="PK95 Time: Zeitquellen mit Zustand, Stratum und Abweichung je Server" src="docs/screenshots/sources-light.png">
+</picture>
+
+*Zeitquellen: je Server Zustand, Stratum, Erreichbarkeit und Abweichung; Quellen lassen sich testen und abschalten.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/clients-dark.png">
+  <img alt="PK95 Time: Clients mit Anfragen im Zeitverlauf" src="docs/screenshots/clients-light.png">
+</picture>
+
+*Clients: welche Geräte wie oft fragen, mit abgewiesenen Anfragen und Verlauf.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/client-setup-dark.png">
+  <img alt="PK95 Time: Clients einrichten mit Adresse, DNS-Eintrag und Hinweisen" src="docs/screenshots/client-setup-light.png">
+</picture>
+
+*Clients einrichten: Adresse und DNS-Name des Zeitservers, DNS-Eintrag in PK95 DNS und Anleitungen je System.*
 
 ## Die Uhr gehört dem Proxmox-Host
 
@@ -42,43 +68,114 @@ pool de.pool.ntp.org iburst
 server ptbtime1.ptb.de iburst
 ```
 
-Die Server-Adresse von PK95 Time muss **außerhalb des DHCP-Bereichs** des Routers liegen. Ist am LXC die Proxmox-Firewall
-mit IP-Filter aktiv, muss die Adresse dort eingetragen sein (siehe `lxc-setup.md` von PK95 Core).
+Weitere Proxmox-Hosts, auf denen PK95 Time nicht läuft, dürfen PK95 Time ganz normal nutzen. Container auf dem Host
+brauchen nichts: Sie haben die Uhr des Hosts.
 
-## Unter PK95 Core
+## Installation über PK95 Core (empfohlen)
 
-PK95 Core startet den Container aus seinem Katalog (App `time`) und bedient ihn über das Modul „Zeit“. Core setzt
-`PK95_CORE_MODE`, `PK95_CORE_URL` und `PK95_CORE_TOKEN`; mehr ist nicht zu tun. Die Server-Adresse wird im Modul
-eingerichtet; der DNS-Name (z. B. `zeit.muster.internal`) wird dort nur angezeigt und in PK95 DNS angelegt.
+1. PK95 Core installieren: ein Befehl auf dem Proxmox-Host, siehe
+   [PK95 Core → Installation](https://github.com/PhilippKuhlmann/pk95core#installation).
+2. In Core links auf **Apps** gehen, unter **Verfügbar** bei „PK95 Time“ auf **Installieren** klicken.
+3. Unter **PK95 Time → Übersicht** auf **Zeitserver einrichten**: bei **Adresse** „PK95 Time legt die Adresse selbst
+   an (empfohlen)“ wählen, die vorgeschlagene IPv4-Adresse mit **Prüfen** testen (sie muss **außerhalb des
+   DHCP-Bereichs** des Routers liegen), optional eine IPv6-Adresse, dann **Zeitserver einrichten**. Ist die Adresse in
+   Proxmox schon am LXC eingerichtet (etwa auf `net1`), stattdessen „Adresse ist im LXC schon eingerichtet“ wählen.
+4. Optional unter **Einstellungen → Netzwerk** einen **DNS-Namen** eintragen (z. B. `zeit.muster.example`) und unter
+   **Clients einrichten** den Eintrag in PK95 DNS mit **Jetzt abgleichen** anlegen. Die Geräte richtet man nach den
+   Anleitungen auf derselben Seite ein.
 
-## Eigenständig
+Core lädt das Image `ghcr.io/philippkuhlmann/pk95-time`, startet den Container im Core-LXC, spricht über die API mit
+ihm und zeigt seine Seiten in der Seitenleiste unter **PK95 Time**. Updates laufen unter **Apps** oder automatisch nach
+der Update-Regel. Der Container läuft im Host-Netz (`network_mode: host`) mit `NET_ADMIN` (Adresse anlegen) und
+`NET_RAW` (Prüfung auf Adresskonflikte); der Zeitserver antwortet auf 123/udp seiner eigenen Adresse, nicht auf der des
+LXC. Ist am LXC die Proxmox-Firewall mit IP-Filter aktiv, muss die neue Adresse dort eingetragen sein (siehe
+`lxc-setup.md` von PK95 Core).
+
+## Eigenständig installieren (ohne Core)
+
+Ohne Core gibt es **keine Oberfläche**: Adresse, Quellen und Zugriff richtet man über die API ein
+([docs/api.md](docs/api.md)). Meldungen gehen ohne Core nirgendwohin; den Zustand liefert `GET /api/status`.
+
+Voraussetzungen:
+
+- Linux mit Docker und Docker Compose; die Maschine (oder der LXC) hängt direkt im LAN.
+- Host-Netz (`network_mode: host`) mit den Capabilities `NET_ADMIN` und `NET_RAW`. Docker Desktop auf macOS oder
+  Windows reicht nicht: Dort ist das Host-Netz nicht das LAN.
+- Port 123/udp auf der Server-Adresse frei, Port 8123/tcp für die API (im Beispiel nur auf `127.0.0.1`).
+- Eine eigene IPv4-Adresse für den Zeitserver außerhalb des DHCP-Bereichs (oder eine, die schon an der Maschine
+  eingerichtet ist und auf der kein anderer Zeitdienst antwortet).
+- Der Host stellt seine Uhr selbst (siehe oben); PK95 Time stellt sie nie.
+
+`compose.yaml`:
+
+```yaml
+services:
+  time:
+    image: ghcr.io/philippkuhlmann/pk95-time:1.0.3
+    container_name: pk95-time
+    restart: unless-stopped
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      PK95TIME_LISTEN: 127.0.0.1:8123
+      PK95TIME_TOKEN: ${PK95TIME_TOKEN:?PK95TIME_TOKEN in .env setzen (mindestens 32 Zeichen)}
+      TZ: Europe/Berlin
+    volumes:
+      - ./data:/var/lib/pk95time
+```
+
+Erster Start:
 
 ```bash
 echo "PK95TIME_TOKEN=$(openssl rand -hex 24)" > .env
 docker compose up -d
 ```
 
-Es gibt keine eigene Oberfläche; Adresse und Quellen werden über die API eingerichtet (`Authorization: Bearer <Token>`),
-siehe [docs/api.md](docs/api.md). Ohne Token mit mindestens 32 Zeichen antwortet nur `/core/health`.
+Bis eine Server-Adresse eingerichtet ist, gleicht PK95 Time nur die Uhr ab (Quellen: PTB und NTP-Pool Deutschland)
+und beantwortet keine Anfragen. Einrichten mit dem Token aus `.env`:
+
+```bash
+. ./.env
+api() { curl -sS -H "Authorization: Bearer $PK95TIME_TOKEN" -H 'Content-Type: application/json' "$@"; }
+
+api http://127.0.0.1:8123/api/network                                   # Schnittstelle, Netz, Adressvorschlag
+api "http://127.0.0.1:8123/api/network/check?ip=192.0.2.123&mode=managed" # frei?
+api -X PUT -d '{"ip_mode":"managed","ipv4":"192.0.2.123","dns_name":"zeit.muster.example"}' \
+  http://127.0.0.1:8123/api/network
+api http://127.0.0.1:8123/api/status                                    # server.state: "serving"
+```
+
+- **Daten:** `./data` (SQLite-Datenbank, chrony-Konfiguration, Drift-Datei und Messwerte). Ohne Token mit mindestens
+  32 Zeichen antwortet nur `GET /core/health`.
+- **Update:** neue Version in `compose.yaml` eintragen, dann `docker compose pull && docker compose up -d`.
+- **Sicherung:** `docker compose stop` (chronyd schreibt dabei Drift-Datei und Messwerte), `./data` sichern, dann
+  `docker compose start`.
+
+## Konfiguration
 
 | Variable | Vorgabe | Bedeutung |
 |---|---|---|
-| `PK95TIME_LISTEN` | `0.0.0.0:8123` | Adresse der API |
-| `PK95TIME_DATA_DIR` | `/var/lib/pk95time` | Datenbank, Drift-Datei und Messwerte von chrony |
+| `PK95TIME_TOKEN` | – | API-Token, eigenständig Pflicht (mindestens 32 Zeichen) |
+| `PK95TIME_LISTEN` | `0.0.0.0:8123` | Adresse und Port der API |
+| `PK95TIME_DATA_DIR` | `/var/lib/pk95time` | Datenbank, chrony-Konfiguration, Drift-Datei und Messwerte |
 | `PK95TIME_RUN_DIR` | `/run/pk95time` | Befehls-Socket von chronyd, temporäre Dateien |
-| `PK95TIME_TOKEN` | – | API-Token (nur eigenständig, mindestens 32 Zeichen) |
-| `PK95TIME_DEFAULT_IP` | – | Vorschlag für die Server-Adresse bei der Einrichtung |
+| `PK95TIME_DEFAULT_IP` | – | Vorschlag für die Server-Adresse bei der Einrichtung; leer: die erste freie Adresse nach der eigenen |
 | `PK95TIME_CHRONY_USER` | `_chrony` | Benutzer, unter dem chronyd läuft |
 | `PK95TIME_CHRONYD`, `PK95TIME_CHRONYC` | `chronyd`, `chronyc` | Programme |
+
+Unter PK95 Core setzt Core zusätzlich `PK95_CORE_MODE`, `PK95_CORE_URL` und `PK95_CORE_TOKEN`; dann gilt
+`PK95_CORE_TOKEN` statt `PK95TIME_TOKEN`.
 
 ## Entwicklung
 
 ```bash
 go test -race ./...
+CGO_ENABLED=0 go build -o pk95time .
 ```
 
 Go 1.26, reines Go ohne cgo (SQLite über `modernc.org/sqlite`). Die Tests laufen ohne chrony gegen nachgebaute
-Ausgaben von `chronyc -c` (`internal/chrony/testdata`). Die CI startet zusätzlich die App mit dem echten chronyd
-(`scripts/smoke.sh`). Code und Kommentare auf Englisch, Texte für Nutzer auf Deutsch. Beispielwerte nur aus
-`example.com`, `muster.internal`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` und `2001:db8::/32`.
-Releases: Tag `vX.Y.Z` baut das Image und setzt `latest`.
+Ausgaben von `chronyc -c`. Die CI startet zusätzlich die App mit dem echten chronyd (`scripts/smoke.sh`) und das Image
+so, wie Core es startet (`scripts/smoke-container.sh`). Aufbau und Entscheidungen: [docs/design.md](docs/design.md),
+API: [docs/api.md](docs/api.md). Code und Kommentare auf Englisch, Texte für Nutzer auf Deutsch; Beispielwerte nur aus
+`example.com`, `muster.example`, `muster.internal`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` und
+`2001:db8::/32`. Ein Tag `vX.Y.Z` baut das Image und setzt `latest`.
