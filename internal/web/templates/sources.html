@@ -1,0 +1,279 @@
+{{/* Zeitquellen: resources/views/modules/time/sources.blade.php of PK95 Core. sourcesView */}}
+{{define "content"}}
+{{- $d := .Data}}
+<div data-page x-data="timeSources({{json $d.Presets}})">
+    {{template "header-start" (dict "Title" "Zeitquellen" "Sub" "Die Server, gegen die PK95 Time die Uhr misst. Mehrere unabhängige Quellen machen die Zeit robust gegen einen falsch gehenden Server.")}}
+        {{- if not $d.LoadError}}
+        <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+            <button type="button" class="{{template "btn-blue"}}" x-on:click="create()" data-create-source>{{icon "plus" "h-4 w-4" "2.2"}}Zeitquelle hinzufügen</button>
+        </div>
+        {{- end}}
+    </div>
+
+    {{- if $d.LoadError}}
+    {{template "load-error" $d.LoadError}}
+    {{- else}}
+    {{template "warnings" $d.Warnings}}
+
+    {{/* the dialog: x-modal with the form of Sources.php */}}
+    <div x-on:pk95-close="cancel()">
+        <template x-if="open">
+            <div class="fixed inset-0 z-[55] flex items-stretch justify-center sm:items-center sm:p-4"
+                x-data="modal({ close: 'cancel' })" x-on:keydown.escape.prevent.stop="requestClose()" x-on:keydown.tab="trap($event)" data-modal>
+                <div class="absolute inset-0 bg-gray-900/60 transition-opacity duration-150 dark:bg-black/70" :class="shown ? 'opacity-100' : 'opacity-0'"
+                    x-on:click="requestClose()" aria-hidden="true"></div>
+
+                <div x-ref="panel" role="dialog" aria-modal="true" aria-labelledby="source-form-title"
+                    class="relative flex h-dvh w-full flex-col bg-white shadow-xl transition-opacity duration-150 sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:rounded-xl sm:border sm:border-gray-200 dark:bg-gray-800 sm:dark:border-gray-700 sm:max-w-3xl"
+                    :class="shown ? 'opacity-100' : 'opacity-0'">
+                    <div class="flex shrink-0 items-start justify-between gap-3 border-b border-gray-200 px-5 py-4 dark:border-gray-700">
+                        <h2 id="source-form-title" class="min-w-0 text-lg font-CoconPro text-gray-900 dark:text-gray-100"
+                            x-text="isNew ? 'Zeitquelle hinzufügen' : 'Zeitquelle „' + label(form) + '“'"></h2>
+                        <button type="button" x-on:click="requestClose()" aria-label="Schließen" data-tip="Schließen"
+                            class="-m-1.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-cerulean-500 max-sm:h-11 max-sm:w-11 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white">
+                            {{icon "x" "h-5 w-5" "2"}}
+                        </button>
+                    </div>
+
+                    <form x-on:submit.prevent="save()" class="flex min-h-0 flex-1 flex-col">
+                        <div x-ref="body" class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 [&>*:first-child]:mt-0" x-on:input="dirty = true" x-on:change="dirty = true">
+                            <template x-if="general">
+                                <p role="alert" class="flex items-start gap-1.5 gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300 mb-4" x-text="general"></p>
+                            </template>
+                            <div class="mt-2 grid grid-cols-1 gap-4 md:grid-cols-2">
+                                <template x-if="isNew">
+                                    <div class="flex min-w-0 flex-col md:col-span-2">
+                                        <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="ts-kind">Art</label></div>
+                                        <select id="ts-kind" x-model="form.kind" x-on:change="kindChanged()" class="{{template "select"}} mt-1 md:w-auto">
+                                            <option value="preset">Vorlage (bekannte öffentliche Zeitserver)</option>
+                                            <option value="pool">Pool (ein Name, mehrere wechselnde Server)</option>
+                                            <option value="server">Einzelner Server (Name oder IP-Adresse)</option>
+                                        </select>
+                                        {{template "err" "kind"}}
+                                    </div>
+                                </template>
+                                <template x-if="! isNew">
+                                    <p class="text-sm text-gray-600 md:col-span-2 dark:text-gray-300" x-text="'Art: ' + kindLabel(form.kind) + (form.kind === 'preset' && preset() ? ' „' + preset().name + '“' : '') + '. Art und Vorlage lassen sich nicht ändern.'"></p>
+                                </template>
+
+                                <template x-if="form.kind === 'preset' && isNew">
+                                    <div class="flex min-w-0 flex-col md:col-span-2">
+                                        <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="ts-preset">Vorlage<span class="ml-0.5 text-red-500" aria-hidden="true">*</span></label></div>
+                                        <select id="ts-preset" x-model="form.preset" x-on:change="presetChanged()" class="{{template "select"}} mt-1">
+                                            <template x-for="p in presets" :key="p.id">
+                                                <option :value="p.id" :disabled="used(p.id)" :selected="p.id === form.preset" x-text="p.name + (used(p.id) ? ' – schon eingetragen' : '')"></option>
+                                            </template>
+                                            <template x-if="presets.length === 0"><option value="">Keine Vorlagen</option></template>
+                                        </select>
+                                        {{template "err" "preset"}}
+                                    </div>
+                                </template>
+                                <template x-if="form.kind === 'preset' && preset()">
+                                    <div class="rounded-lg border border-gray-200 p-3 text-sm md:col-span-2 dark:border-gray-700" :data-preset-info="preset().id">
+                                        <p class="text-gray-700 dark:text-gray-200" x-text="preset().help"></p>
+                                        <p class="mt-1 font-mono text-xs break-all text-gray-500 dark:text-gray-400" x-text="preset().servers.join(', ')"></p>
+                                        <template x-if="preset().smear">
+                                            <p class="mt-1 text-xs text-amber-800 dark:text-amber-300" data-smear-hint>Verschmiert Schaltsekunden: nur allein nutzen, nicht zusammen mit anderen Quellen.</p>
+                                        </template>
+                                    </div>
+                                </template>
+                                <template x-if="form.kind !== 'preset'">
+                                    <div class="flex min-w-0 flex-col md:col-span-2">
+                                        <div class="flex min-h-5 items-center justify-between gap-2">
+                                            <label class="{{template "label"}}" for="ts-address"><span x-text="form.kind === 'pool' ? 'Pool-Name' : 'Name oder IP-Adresse'"></span><span class="ml-0.5 text-red-500" aria-hidden="true">*</span></label>
+                                        </div>
+                                        <div class="mt-1 flex flex-wrap gap-2">
+                                            <input id="ts-address" type="text" x-model="form.address" maxlength="253" autocomplete="off" spellcheck="false"
+                                                :placeholder="form.kind === 'pool' ? 'de.pool.ntp.org' : 'time.example.com'"
+                                                class="{{template "input"}} min-w-0 flex-1 font-mono" :class="errors.address && 'border-red-500'">
+                                            <button type="button" class="{{template "btn-gray-feld"}}" x-on:click="testForm()" :disabled="testing" data-test-form>Testen</button>
+                                        </div>
+                                        <span class="{{template "hilfe"}}" x-text="form.kind === 'pool' ? 'z. B. de.pool.ntp.org. chrony nutzt mehrere Server des Pools.' : 'z. B. ptbtime1.ptb.de oder 192.0.2.1. Nicht die Adresse dieses Zeitservers.'"></span>
+                                        {{template "err" "address"}}
+                                    </div>
+                                </template>
+
+                                <template x-if="tested">
+                                    <div class="md:col-span-2">{{template "test-result" false}}</div>
+                                </template>
+
+                                <div class="flex min-w-0 flex-col">
+                                    <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="ts-name">Bezeichnung (optional)</label></div>
+                                    <input id="ts-name" type="text" x-model="form.name" maxlength="60" class="{{template "input"}} mt-1 w-full" :class="errors.name && 'border-red-500'">
+                                    <span class="{{template "hilfe"}}">Höchstens 60 Zeichen. Leer: der Name des Servers oder der Vorlage.</span>
+                                    {{template "err" "name"}}
+                                </div>
+                                <template x-if="isPool()">
+                                    <div class="flex min-w-0 flex-col">
+                                        <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="ts-max">Server aus dem Pool</label></div>
+                                        <input id="ts-max" type="number" min="1" max="16" x-model="form.max_sources" class="{{template "input"}} mt-1 w-28" :class="errors.max_sources && 'border-red-500'">
+                                        <span class="{{template "hilfe"}}">1 bis 16, Standard 4</span>
+                                        {{template "err" "max_sources"}}
+                                    </div>
+                                </template>
+                                <div class="flex min-w-0 flex-col">
+                                    <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="ts-minpoll">Abfrage höchstens alle</label></div>
+                                    <select id="ts-minpoll" x-model="form.min_poll" class="{{template "select"}} mt-1">
+                                        {{- range $d.Polls}}<option value="{{.Value}}">{{.Label}}</option>{{end}}
+                                    </select>
+                                    {{template "err" "min_poll"}}
+                                </div>
+                                <div class="flex min-w-0 flex-col">
+                                    <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="ts-maxpoll">Abfrage mindestens alle</label></div>
+                                    <select id="ts-maxpoll" x-model="form.max_poll" class="{{template "select"}} mt-1">
+                                        {{- range $d.Polls}}<option value="{{.Value}}">{{.Label}}</option>{{end}}
+                                    </select>
+                                    {{template "err" "max_poll"}}
+                                </div>
+                                <div class="flex flex-col gap-1 md:col-span-2">
+                                    <label class="mt-1 inline-flex items-start gap-2">
+                                        <input type="checkbox" x-model="form.iburst" class="{{template "checkbox"}}">
+                                        <span class="text-sm text-gray-700 dark:text-gray-300">Schneller Start (iburst)
+                                            <span class="block text-xs text-gray-500 dark:text-gray-400">Nach dem Start mehrere Anfragen kurz hintereinander, damit die Zeit schneller steht.</span></span>
+                                    </label>
+                                    <label class="mt-1 inline-flex items-start gap-2">
+                                        <input type="checkbox" x-model="form.prefer" class="{{template "checkbox"}}">
+                                        <span class="text-sm text-gray-700 dark:text-gray-300">Bevorzugen (prefer)
+                                            <span class="block text-xs text-gray-500 dark:text-gray-400">chrony wählt diese Quelle, solange sie gut ist.</span></span>
+                                    </label>
+                                    <template x-if="ntsPossible()">
+                                        <label class="mt-1 inline-flex items-start gap-2">
+                                            <input type="checkbox" x-model="form.nts" class="{{template "checkbox"}}">
+                                            <span class="text-sm text-gray-700 dark:text-gray-300">NTS (gesicherte Zeit)
+                                                <span class="block text-xs text-gray-500 dark:text-gray-400">Nur wenn der Server NTS anbietet, etwa time.cloudflare.com. Scheitert der Schlüsselaustausch, wird die Quelle nicht genutzt.</span></span>
+                                        </label>
+                                    </template>
+                                    {{template "err" "nts"}}
+                                    <label class="mt-1 inline-flex items-start gap-2">
+                                        <input type="checkbox" x-model="form.enabled" class="{{template "checkbox"}}">
+                                        <span class="text-sm text-gray-700 dark:text-gray-300">Zeitquelle aktiv</span>
+                                    </label>
+                                    {{template "err" "enabled"}}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-gray-200 px-5 py-3 max-sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] dark:border-gray-700">
+                            <button type="button" class="{{template "btn-gray"}} max-sm:min-h-11" x-on:click="requestClose()">Abbrechen</button>
+                            <button type="submit" class="{{template "btn-blue"}} max-sm:min-h-11" :disabled="busy" x-text="isNew ? 'Hinzufügen' : 'Speichern'" data-save-source></button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </template>
+    </div>
+
+    <template x-if="tested && ! open">
+        <div class="m-3">{{template "test-result" true}}</div>
+    </template>
+
+    {{- if not $d.Rows}}
+    <div class="m-3 flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white/50 px-6 py-12 text-center dark:border-gray-700 dark:bg-gray-800/40">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.3" stroke="currentColor" class="h-10 w-10 text-gray-300 dark:text-gray-600" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
+        </svg>
+        <div class="text-sm text-gray-500 dark:text-gray-400">Noch keine Zeitquelle.</div>
+    </div>
+    {{- end}}
+
+    {{- range $d.Rows}}
+    {{- $s := .Source}}
+    <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 m-3" data-source="{{$s.ID}}">
+        <div class="flex flex-wrap items-start justify-between gap-3 px-5 py-3">
+            <div class="flex min-w-0 flex-1 items-start gap-3">
+                <button type="button" role="switch" aria-checked="{{if $s.Enabled}}true{{else}}false{{end}}" aria-label="{{.Label}} aktiv"
+                    x-on:click="toggle({{$s.ID}}, {{$s.Enabled}}, $el.dataset.name)" data-name="{{.Label}}" :disabled="busy"
+                    class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-md p-[3px] transition-colors focus:outline-hidden focus:ring-2 focus:ring-cerulean-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800 mt-0.5 {{if $s.Enabled}}bg-cerulean-600{{else}}bg-gray-300 dark:bg-gray-600{{end}}">
+                    <span class="inline-block size-4.5 rounded-sm bg-white transition-transform {{if $s.Enabled}}translate-x-5{{else}}translate-x-0{{end}}"></span>
+                </button>
+                <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" x-on:click="edit({{$s.ID}})" class="text-left font-DINPro-bold text-gray-900 hover:text-cerulean-700 hover:underline dark:text-gray-100 dark:hover:text-cerulean-300">{{.Label}}</button>
+                        <span class="{{template "badge"}} {{.State.Tone}}" data-source-state="{{$s.State}}">{{.State.Label}}</span>
+                        {{- if $s.Prefer}}<span class="{{template "badge"}} bg-cerulean-100 text-cerulean-800 dark:bg-cerulean-900/60 dark:text-cerulean-100">bevorzugt</span>{{end}}
+                        {{- if $s.NTS}}<span class="{{template "badge"}} bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200">NTS</span>{{end}}
+                        {{- if .Smear}}<span class="{{template "badge"}} bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-100" data-tip="Verschmiert Schaltsekunden">Smear</span>{{end}}
+                    </div>
+                    <p class="mt-0.5 text-xs break-all text-gray-500 dark:text-gray-400">{{.Sub}}</p>
+                    <p x-show="rowErrors[{{$s.ID}}]" x-cloak role="status" class="flex items-start gap-1.5 text-xs text-red-600 dark:text-red-400 mt-1">
+                        <span x-text="rowErrors[{{$s.ID}}]"></span>
+                    </p>
+                </div>
+            </div>
+            <div class="flex flex-wrap justify-end gap-2">
+                <button type="button" class="{{template "btn-gray-sm"}}" x-on:click="test({{$s.ID}})" :disabled="testing" data-test="{{$s.ID}}">Testen</button>
+                <button type="button" data-tip="Bearbeiten" aria-label="Bearbeiten" class="{{template "symbol-blue"}}" x-on:click="edit({{$s.ID}})">{{icon "pencil" "h-4 w-4" ""}}</button>
+                <button type="button" data-tip="Löschen" aria-label="Löschen" class="{{template "symbol-red"}}" data-name="{{.Label}}"
+                    x-on:click="remove({{$s.ID}}, $el.dataset.name)">{{icon "trash" "h-4 w-4" ""}}</button>
+            </div>
+        </div>
+        {{- if .Servers}}
+        <div class="overflow-x-auto border-t border-gray-100 dark:border-gray-700">
+            <table class="w-full text-left text-sm" data-servers>
+                <thead class="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    <tr><th class="px-5 py-2">Server</th><th class="px-2 py-2">Zustand</th><th class="hidden px-2 py-2 sm:table-cell">Stratum</th>
+                        <th class="px-2 py-2">Erreichbar</th><th class="px-2 py-2">Abweichung</th><th class="hidden px-2 py-2 md:table-cell">Letzte Antwort</th><th class="hidden px-5 py-2 lg:table-cell">Abfrage</th></tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
+                    {{- range .Servers}}
+                    {{- $x := .S}}
+                    <tr {{if eq $x.State "selected"}}class="bg-cerulean-50/60 dark:bg-cerulean-900/15"{{end}} data-server="{{$x.Name}}">
+                        <td class="px-5 py-2 align-top">
+                            <span class="font-medium break-all text-gray-900 dark:text-gray-100">{{if $x.Name}}{{$x.Name}}{{else}}–{{end}}</span>
+                            {{- if and $x.Address (ne $x.Address $x.Name)}}<span class="block font-mono text-xs break-all text-gray-500 dark:text-gray-400">{{$x.Address}}</span>{{end}}
+                            {{- with $x.NTS}}<span class="block text-xs {{if .OK}}text-gray-500 dark:text-gray-400{{else}}text-rose-700 dark:text-rose-300{{end}}">NTS {{if .OK}}in Ordnung ({{.Cookies}} Cookies){{else}}fehlgeschlagen ({{.KEFailures}} Versuche){{end}}</span>{{end}}
+                        </td>
+                        <td class="px-2 py-2 align-top"><span class="{{template "badge"}} {{.State.Tone}}">{{.State.Label}}</span></td>
+                        <td class="hidden px-2 py-2 align-top tabular-nums sm:table-cell">{{if $x.Stratum}}{{$x.Stratum}}{{else}}–{{end}}</td>
+                        <td class="px-2 py-2 align-top">
+                            <span class="inline-flex items-end gap-px" role="img" aria-label="{{reachLabel $x.Reach}}" data-tip="{{reachLabel $x.Reach}}" data-reach="{{$x.Reach}}">
+                                {{- range reachBits $x.Reach}}<span class="h-3 w-1 rounded-sm {{if .}}bg-green-500{{else}}bg-gray-300 dark:bg-gray-600{{end}}"></span>{{end -}}
+                            </span>
+                        </td>
+                        <td class="px-2 py-2 align-top tabular-nums">
+                            {{- if not $x.LastRxS}}–{{else}}{{signedMs $x.OffsetMS}}{{end}}
+                            {{- if and $x.LastRxS $x.ErrorMS}}<span class="block text-xs text-gray-500 dark:text-gray-400">± {{ms $x.ErrorMS}}</span>{{end}}
+                        </td>
+                        <td class="hidden px-2 py-2 align-top text-gray-600 md:table-cell dark:text-gray-300" data-last-rx>{{lastRx $x.LastRxS}}</td>
+                        <td class="hidden px-5 py-2 align-top text-gray-600 lg:table-cell dark:text-gray-300">{{if $x.PollS}}alle {{seconds $x.PollS}}{{else}}–{{end}}</td>
+                    </tr>
+                    {{- end}}
+                </tbody>
+            </table>
+        </div>
+        {{- else if $s.Enabled}}
+        <p class="border-t border-gray-100 px-5 py-2.5 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">Noch keine Server aufgelöst.</p>
+        {{- end}}
+    </div>
+    {{- end}}
+
+    {{- if $d.Rows}}
+    <p class="mx-3 mb-3 flex gap-2 text-xs text-gray-500 dark:text-gray-400">
+        {{icon "info" "mt-0.5 h-3.5 w-3.5 shrink-0" ""}}
+        <span>Mindestens eine Zeitquelle bleibt eingeschaltet. chrony verlangt {{if eq $d.MinSources 1}}eine erreichbare Quelle{{else}}{{$d.MinSources}} erreichbare Quellen{{end}} (Einstellungen). Änderungen gelten sofort, ohne Neustart.</span>
+    </p>
+    {{- end}}
+    {{- end}}
+</div>
+{{end}}
+
+{{/* partials/test-result: the answer of POST /api/sources/test in "tested"; . = closable */}}
+{{define "test-result"}}
+<div class="rounded-lg px-3 py-2 text-sm"
+    :class="tested.ok ? 'bg-green-50 text-green-900 dark:bg-green-900/30 dark:text-green-100' : 'bg-amber-50 text-amber-900 dark:bg-amber-900/30 dark:text-amber-100'"
+    :data-test-result="tested.ok ? 'ok' : 'failed'">
+    <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+            <template x-if="tested.ok">
+                <span><span class="font-medium" x-text="tested.host + ' antwortet'"></span>
+                    <template x-if="tested.address && tested.address !== tested.host"><span class="font-mono" x-text="'(' + tested.address + ')'"></span></template>:
+                    <span x-text="'Stratum ' + (tested.stratum || 0) + ', Abweichung ' + signedMs(tested.offset_ms) + ', Laufzeit ' + ms(tested.delay_ms || 0) + (tested.nts ? ', mit NTS' : '') + '.'"></span></span>
+            </template>
+            <template x-if="! tested.ok"><span class="font-medium" x-text="tested.host + ':'"></span></template>
+            <span x-text="tested.message || ''"></span>
+        </div>
+        {{- if .}}
+        <button type="button" data-tip="Schließen" aria-label="Schließen" class="{{template "symbol-gray"}}" x-on:click="tested = null">{{icon "x" "h-4 w-4" ""}}</button>
+        {{- end}}
+    </div>
+</div>
+{{end}}

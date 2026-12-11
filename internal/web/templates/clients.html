@@ -1,0 +1,91 @@
+{{/* Clients: resources/views/modules/time/clients.blade.php of PK95 Core. clientsView */}}
+{{define "content"}}
+{{- $d := .Data}}
+<div data-page x-data="timePage(60)">
+    {{template "header-start" (dict "Title" "Clients" "Sub" "Geräte, die PK95 Time nach der Zeit gefragt haben. „Abgewiesen“ sind Anfragen, die das Ratenlimit nicht beantwortet hat.")}}
+        {{- if not $d.LoadError}}
+        <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+            <button type="button" class="{{template "btn-gray"}}" x-on:click="clearCounters()" data-clear-counters>{{icon "trash" "h-4 w-4" ""}}Zähler zurücksetzen</button>
+        </div>
+        {{- end}}
+    </div>
+
+    {{- if $d.LoadError}}
+    {{template "load-error" $d.LoadError}}
+    {{- else}}
+    {{/* requests per period */}}
+    <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-requests-history>
+        <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div class="{{template "card"}} shrink-0">Anfragen im Zeitverlauf</div>
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="flex gap-3 text-xs text-gray-500">
+                    <span class="flex items-center gap-1.5"><i class="h-2.5 w-2.5 rounded-sm bg-cerulean-500"></i>Beantwortet</span>
+                    <span class="flex items-center gap-1.5"><i class="h-2.5 w-2.5 rounded-sm bg-amber-500"></i>Abgewiesen</span>
+                </div>
+                {{template "segments" $d.Ranges}}
+            </div>
+        </div>
+        {{- if $d.StatsError}}
+        <p class="mt-2 text-sm text-amber-800 dark:text-amber-300">{{$d.StatsError}}</p>
+        {{- else if not $d.HasChart}}
+        <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">Noch keine Anfragen gezählt.</p>
+        {{- else}}
+        {{template "requests-chart" $d.Chart}}
+        {{- end}}
+    </div>
+
+    <div class="mx-3 mt-2 flex flex-wrap items-center gap-2">
+        {{template "chips" $d.Windows}}
+        <label class="relative block w-full sm:w-72" data-search>
+            <span class="sr-only">Adresse oder Name suchen …</span>
+            {{icon "search" "pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" "2"}}
+            <input type="search" id="client-search" autocomplete="off" spellcheck="false" placeholder="Adresse oder Name suchen …" value="{{$d.Search}}"
+                x-on:input.debounce.300ms="search($el.value)"
+                x-on:keydown.escape.prevent="if ($el.value !== '') { $el.value = ''; search('') } else { $el.blur() }"
+                class="w-full rounded-lg border border-gray-300 bg-white py-2 pl-8 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-cerulean-500 focus:ring-cerulean-500 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100">
+        </label>
+    </div>
+
+    {{- if not $d.Items}}
+    <div class="m-3 flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-gray-300 bg-white/50 px-6 py-12 text-center dark:border-gray-700 dark:bg-gray-800/40">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.3" stroke="currentColor" class="h-10 w-10 text-gray-300 dark:text-gray-600" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z" />
+        </svg>
+        <div class="text-sm text-gray-500 dark:text-gray-400">{{if $d.Search}}Kein Client passt zur Suche.{{else}}In diesem Zeitraum hat kein Client gefragt.{{end}}</div>
+    </div>
+    {{- else}}
+    <p class="mx-3 mt-3 text-sm text-gray-600 dark:text-gray-300" data-client-total>
+        {{if eq $d.Total 1}}1 Client{{else}}{{$d.Total}} Clients{{end}} · {{compact $d.Requests}} Anfragen{{if gt $d.Dropped 0}}, {{compact $d.Dropped}} abgewiesen{{end}}
+    </p>
+    <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 relative m-3 overflow-x-auto">
+        <table class="w-full text-left text-sm text-gray-900 dark:text-gray-100" data-clients>
+            <thead class="border-b border-gray-200 text-xs uppercase tracking-wide text-gray-500 dark:border-gray-700 dark:text-gray-400">
+                <tr><th class="px-4 py-3">Client</th><th class="px-4 py-3 text-right">Anfragen</th><th class="hidden px-4 py-3 text-right sm:table-cell">Abgewiesen</th>
+                    <th class="hidden px-4 py-3 md:table-cell">Abstand</th><th class="hidden px-4 py-3 text-right lg:table-cell">Insgesamt</th><th class="px-4 py-3">Zuletzt</th></tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
+                {{- range $d.Items}}
+                <tr data-client="{{.Address}}">
+                    <td class="px-4 py-2.5 align-top">
+                        <span class="font-mono break-all">{{.Address}}</span>
+                        <span class="block text-xs text-gray-500 dark:text-gray-400">{{if .Name}}{{.Name}} · {{end}}{{family .Family}}</span>
+                    </td>
+                    <td class="px-4 py-2.5 text-right align-top tabular-nums">{{compact .Requests}}</td>
+                    <td class="hidden px-4 py-2.5 text-right align-top tabular-nums sm:table-cell{{if gt .Dropped 0}} text-amber-800 dark:text-amber-300{{end}}">{{compact .Dropped}}</td>
+                    <td class="hidden px-4 py-2.5 align-top text-gray-600 md:table-cell dark:text-gray-300">{{interval .IntervalS}}</td>
+                    <td class="hidden px-4 py-2.5 text-right align-top text-gray-600 tabular-nums lg:table-cell dark:text-gray-300" data-tip="seit {{when .FirstSeenAt}}">
+                        {{compact .RequestsTotal}}{{if gt .DroppedTotal 0}} <span class="text-xs">({{compact .DroppedTotal}} abgewiesen)</span>{{end}}
+                    </td>
+                    <td class="px-4 py-2.5 align-top text-xs text-gray-600 dark:text-gray-300" {{if .LastSeenAt}}data-tip="{{when .LastSeenAt}}"{{end}}>
+                        {{if .LastSeenS}}vor {{seconds .LastSeenS}}{{else}}{{ago .LastSeenAt}}{{end}}
+                    </td>
+                </tr>
+                {{- end}}
+            </tbody>
+        </table>
+    </div>
+    <p class="mx-3 mb-3 text-xs text-gray-500 dark:text-gray-400">Namen per Rückwärtsauflösung, wenn sie in den Einstellungen eingeschaltet ist.</p>
+    {{- end}}
+    {{- end}}
+</div>
+{{end}}

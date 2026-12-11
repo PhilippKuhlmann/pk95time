@@ -42,6 +42,16 @@ type Deps struct {
 	Monitor  *monitor.Monitor
 	Prober   Prober
 	Now      func() time.Time
+	// Session lets the web interface (internal/web) call /api/* with its session cookie
+	// instead of the token; nil without the interface. /core/* always needs the token.
+	Session SessionAuth
+}
+
+// SessionAuth checks the session of the web interface.
+type SessionAuth interface {
+	// Authorize reports whether r carries a valid session and, for a state-changing
+	// method, the session's CSRF token in X-CSRF-Token.
+	Authorize(r *http.Request) (signedIn, csrfOK bool)
 }
 
 // API serves the routes.
@@ -76,33 +86,33 @@ func (a *API) routes() {
 	m.HandleFunc("GET /core/manifest", a.auth(a.handleManifest))
 	m.HandleFunc("POST /core/backup/prepare", a.auth(a.noBody(a.handleBackupPrepare)))
 
-	m.HandleFunc("GET /api/status", a.auth(a.handleStatus))
-	m.HandleFunc("GET /api/dashboard", a.auth(a.handleDashboard))
+	m.HandleFunc("GET /api/status", a.apiAuth(a.handleStatus))
+	m.HandleFunc("GET /api/dashboard", a.apiAuth(a.handleDashboard))
 
-	m.HandleFunc("GET /api/network", a.auth(a.handleNetwork))
-	m.HandleFunc("PUT /api/network", a.auth(a.handleNetworkUpdate))
-	m.HandleFunc("DELETE /api/network", a.auth(a.noBody(a.handleNetworkDelete)))
-	m.HandleFunc("GET /api/network/check", a.auth(a.handleNetworkCheck))
+	m.HandleFunc("GET /api/network", a.apiAuth(a.handleNetwork))
+	m.HandleFunc("PUT /api/network", a.apiAuth(a.handleNetworkUpdate))
+	m.HandleFunc("DELETE /api/network", a.apiAuth(a.noBody(a.handleNetworkDelete)))
+	m.HandleFunc("GET /api/network/check", a.apiAuth(a.handleNetworkCheck))
 
-	m.HandleFunc("GET /api/sources", a.auth(a.handleSources))
-	m.HandleFunc("POST /api/sources", a.auth(a.handleSourceCreate))
-	m.HandleFunc("GET /api/sources/presets", a.auth(a.handlePresets))
-	m.HandleFunc("POST /api/sources/test", a.auth(a.handleSourceTest))
-	m.HandleFunc("GET /api/sources/{id}", a.auth(a.handleSource))
-	m.HandleFunc("PUT /api/sources/{id}", a.auth(a.handleSourceUpdate))
-	m.HandleFunc("DELETE /api/sources/{id}", a.auth(a.noBody(a.handleSourceDelete)))
+	m.HandleFunc("GET /api/sources", a.apiAuth(a.handleSources))
+	m.HandleFunc("POST /api/sources", a.apiAuth(a.handleSourceCreate))
+	m.HandleFunc("GET /api/sources/presets", a.apiAuth(a.handlePresets))
+	m.HandleFunc("POST /api/sources/test", a.apiAuth(a.handleSourceTest))
+	m.HandleFunc("GET /api/sources/{id}", a.apiAuth(a.handleSource))
+	m.HandleFunc("PUT /api/sources/{id}", a.apiAuth(a.handleSourceUpdate))
+	m.HandleFunc("DELETE /api/sources/{id}", a.apiAuth(a.noBody(a.handleSourceDelete)))
 
-	m.HandleFunc("GET /api/server", a.auth(a.handleServer))
-	m.HandleFunc("PUT /api/server", a.auth(a.handleServerUpdate))
+	m.HandleFunc("GET /api/server", a.apiAuth(a.handleServer))
+	m.HandleFunc("PUT /api/server", a.apiAuth(a.handleServerUpdate))
 
-	m.HandleFunc("GET /api/clients", a.auth(a.handleClients))
-	m.HandleFunc("DELETE /api/clients", a.auth(a.noBody(a.handleClientsClear)))
+	m.HandleFunc("GET /api/clients", a.apiAuth(a.handleClients))
+	m.HandleFunc("DELETE /api/clients", a.apiAuth(a.noBody(a.handleClientsClear)))
 
-	m.HandleFunc("GET /api/stats", a.auth(a.handleStats))
-	m.HandleFunc("GET /api/client-setup", a.auth(a.handleClientSetup))
+	m.HandleFunc("GET /api/stats", a.apiAuth(a.handleStats))
+	m.HandleFunc("GET /api/client-setup", a.apiAuth(a.handleClientSetup))
 
-	m.HandleFunc("GET /api/settings", a.auth(a.handleSettings))
-	m.HandleFunc("PUT /api/settings", a.auth(a.handleSettingsUpdate))
+	m.HandleFunc("GET /api/settings", a.apiAuth(a.handleSettings))
+	m.HandleFunc("PUT /api/settings", a.apiAuth(a.handleSettingsUpdate))
 
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Nicht gefunden.")
@@ -152,6 +162,32 @@ func (a *API) auth(h http.HandlerFunc) http.HandlerFunc {
 		h(w, r)
 	}
 }
+
+// apiAuth admits the token or, with the web interface, its session; a state-changing
+// request with a session also needs the CSRF header.
+func (a *API) apiAuth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if a.validBearer(r) {
+			h(w, r)
+			return
+		}
+		if a.d.Session != nil {
+			signedIn, csrfOK := a.d.Session.Authorize(r)
+			switch {
+			case signedIn && (safeMethod(r.Method) || csrfOK):
+				h(w, r)
+				return
+			case signedIn:
+				writeError(w, http.StatusForbidden, "Die Sitzung ist abgelaufen oder das Formular veraltet. Bitte die Seite neu laden.")
+				return
+			}
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="pk95time"`)
+		writeError(w, http.StatusUnauthorized, "Nicht angemeldet.")
+	}
+}
+
+func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodHead }
 
 // noBody accepts routes without payload: no body, {} or [].
 func (a *API) noBody(h http.HandlerFunc) http.HandlerFunc {

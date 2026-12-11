@@ -1,0 +1,319 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"pk95time/internal/api"
+	"pk95time/internal/chrony"
+	"pk95time/internal/monitor"
+	"pk95time/internal/netcfg"
+	"pk95time/internal/store"
+)
+
+const (
+	apiToken = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	password = "beispiel-passwort"
+)
+
+// ---------------------------------------------------------------- the real API with fakes
+
+type fakeNet struct{ present map[netip.Addr]bool }
+
+func (f *fakeNet) Info() (netcfg.Info, error) {
+	return netcfg.Info{Interface: "eth0", Own4: netip.MustParsePrefix("192.0.2.10/24"),
+		Subnet4: netip.MustParsePrefix("192.0.2.0/24"), HostIPs: []netip.Addr{netip.MustParseAddr("192.0.2.10")}}, nil
+}
+func (f *fakeNet) Defaults(context.Context, string, []netip.Addr, bool, []netip.Addr) netcfg.Defaults {
+	return netcfg.Defaults{Interface: "eth0", Subnet4: "192.0.2.0/24", Prefixes6: []string{}, HostIPs: []string{"192.0.2.10"},
+		IPv4: "192.0.2.123", IPv4Source: "probe"}
+}
+func (f *fakeNet) Check(_ context.Context, ip, _ string, _ []netip.Addr) netcfg.CheckResult {
+	return netcfg.CheckResult{IP: ip, OK: true}
+}
+func (f *fakeNet) Conflict(context.Context, string, netip.Addr) (string, bool) { return "", false }
+func (f *fakeNet) Present(a netip.Addr) bool                                   { return f.present[a] }
+func (f *fakeNet) Ensure(_ context.Context, _ string, a netip.Addr, _ int) error {
+	f.present[a] = true
+	return nil
+}
+func (f *fakeNet) Remove(context.Context, string, netip.Addr, int) error { return nil }
+func (f *fakeNet) Listening(netip.Addr) bool                             { return true }
+func (f *fakeNet) PortFree(netip.Addr) (bool, error)                     { return true, nil }
+func (f *fakeNet) ForeignPort123(netip.Addr, bool) bool                  { return false }
+
+type noChrony struct{}
+
+func (noChrony) Run(context.Context, ...string) ([]byte, error) { return nil, fmt.Errorf("no chronyd") }
+
+type noProber struct{}
+
+func (noProber) Probe(context.Context, string, bool) chrony.ProbeResult {
+	return chrony.ProbeResult{OK: true, Address: "203.0.113.40", Stratum: 2}
+}
+
+// newServer: the interface in front of the real API (test store, no chronyd), user "admin".
+func newServer(t *testing.T, cfg Config) *httptest.Server {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	now := func() time.Time { return time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC) }
+	mon, err := monitor.New(monitor.Options{Store: st, Net: &fakeNet{present: map[netip.Addr]bool{}},
+		Chrony: chrony.Client{R: noChrony{}}, Paths: chrony.NewPaths(dir, filepath.Join(dir, "run")), Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Sessions == nil {
+		cfg.Sessions = NewSessions(nil)
+	}
+	cfg.API = api.New(api.Deps{Version: "1.0.0", Token: apiToken, Store: st, Monitor: mon, Prober: noProber{},
+		Session: cfg.Sessions, Now: now})
+	if cfg.Version == "" {
+		cfg.Version = "1.0.0"
+	}
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// browser: a client with cookies that does not follow redirects
+func browser(t *testing.T) *http.Client {
+	jar, _ := cookiejar.New(nil)
+	return &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+var csrfField = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
+var csrfMeta = regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`)
+
+func fetch(t *testing.T, c *http.Client, method, u string, body io.Reader, header map[string]string) (int, string, http.Header) {
+	t.Helper()
+	req, _ := http.NewRequest(method, u, body)
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw), resp.Header
+}
+
+func match(t *testing.T, re *regexp.Regexp, body string) string {
+	t.Helper()
+	m := re.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("%s not in page:\n%.2000s", re, body)
+	}
+	return m[1]
+}
+
+// login: the form, then POST; returns the status
+func login(t *testing.T, c *http.Client, base, user, pass string) (int, string) {
+	t.Helper()
+	_, page, _ := fetch(t, c, "GET", base+"/login", nil, nil)
+	form := url.Values{"csrf_token": {match(t, csrfField, page)}, "username": {user}, "password": {pass}}
+	code, body, _ := fetch(t, c, "POST", base+"/login", strings.NewReader(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	return code, body
+}
+
+// ---------------------------------------------------------------- tests
+
+func TestOffWithoutPassword(t *testing.T) {
+	if _, err := New(Config{API: http.NotFoundHandler()}); err == nil {
+		t.Fatal("New without a password must fail")
+	}
+	if _, err := New(Config{API: http.NotFoundHandler(), PasswordHash: "kein-hash"}); err == nil {
+		t.Fatal("a hash that is no bcrypt hash must fail")
+	}
+}
+
+func TestLogin(t *testing.T) {
+	srv := newServer(t, Config{Password: password})
+	c := browser(t)
+
+	// without a session: the pages lead to the login, the API stays closed
+	code, _, h := fetch(t, c, "GET", srv.URL+"/", nil, nil)
+	if code != http.StatusSeeOther || h.Get("Location") != "/login" {
+		t.Fatalf("/ without session: %d %s", code, h.Get("Location"))
+	}
+	if code, _, _ := fetch(t, c, "GET", srv.URL+"/api/status", nil, nil); code != http.StatusUnauthorized {
+		t.Fatalf("/api/status without session: %d", code)
+	}
+
+	if code, body := login(t, c, srv.URL, "admin", "falsch"); code != http.StatusUnauthorized || !strings.Contains(body, "Benutzername oder Passwort ist falsch.") {
+		t.Fatalf("wrong password: %d", code)
+	}
+	if code, _ := login(t, c, srv.URL, "root", password); code != http.StatusUnauthorized {
+		t.Fatalf("wrong user: %d", code)
+	}
+	if code, _ := login(t, c, srv.URL, "admin", password); code != http.StatusSeeOther {
+		t.Fatalf("login: %d", code)
+	}
+	code, page, h := fetch(t, c, "GET", srv.URL+"/", nil, nil)
+	if code != http.StatusOK || !strings.Contains(page, "Übersicht") || h.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("overview after login: %d", code)
+	}
+	// the API with the session cookie, read only without the CSRF header
+	if code, _, _ := fetch(t, c, "GET", srv.URL+"/api/status", nil, nil); code != http.StatusOK {
+		t.Fatalf("/api/status with session: %d", code)
+	}
+	// logout with the token ends the session
+	form := url.Values{"csrf_token": {match(t, csrfField, page)}}
+	code, _, h = fetch(t, c, "POST", srv.URL+"/logout", strings.NewReader(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if code != http.StatusSeeOther || h.Get("Location") != "/login" {
+		t.Fatalf("logout: %d %s", code, h.Get("Location"))
+	}
+	if code, _, _ := fetch(t, c, "GET", srv.URL+"/api/status", nil, nil); code != http.StatusUnauthorized {
+		t.Fatalf("/api/status after logout: %d", code)
+	}
+}
+
+func TestLoginWithHash(t *testing.T) {
+	hash, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	srv := newServer(t, Config{User: "zeit", PasswordHash: string(hash), Password: "wird-ignoriert"})
+	if code, _ := login(t, browser(t), srv.URL, "zeit", "wird-ignoriert"); code != http.StatusUnauthorized {
+		t.Fatalf("the plain password must not count next to a hash: %d", code)
+	}
+	if code, _ := login(t, browser(t), srv.URL, "zeit", password); code != http.StatusSeeOther {
+		t.Fatalf("login with hash: %d", code)
+	}
+}
+
+func TestLoginLockout(t *testing.T) {
+	srv := newServer(t, Config{Password: password})
+	c := browser(t)
+	for i := range loginFailures {
+		if code, _ := login(t, c, srv.URL, "admin", "falsch"); code != http.StatusUnauthorized {
+			t.Fatalf("failure %d: %d", i+1, code)
+		}
+	}
+	code, body := login(t, c, srv.URL, "admin", password)
+	if code != http.StatusTooManyRequests || !strings.Contains(body, "Zu viele Fehlversuche") {
+		t.Fatalf("after %d failures: %d", loginFailures, code)
+	}
+}
+
+func TestCSRF(t *testing.T) {
+	srv := newServer(t, Config{Password: password})
+	c := browser(t)
+
+	// login without the form token (or with another one) is refused
+	fetch(t, c, "GET", srv.URL+"/login", nil, nil)
+	form := url.Values{"csrf_token": {"falsch"}, "username": {"admin"}, "password": {password}}
+	code, body, _ := fetch(t, c, "POST", srv.URL+"/login", strings.NewReader(form.Encode()),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if code != http.StatusForbidden || !strings.Contains(body, "Das Formular war abgelaufen") {
+		t.Fatalf("login with a wrong token: %d", code)
+	}
+
+	if code, _ := login(t, c, srv.URL, "admin", password); code != http.StatusSeeOther {
+		t.Fatalf("login: %d", code)
+	}
+	_, page, _ := fetch(t, c, "GET", srv.URL+"/settings", nil, nil)
+	token := match(t, csrfMeta, page)
+	put := func(header map[string]string) int {
+		h := map[string]string{"Content-Type": "application/json"}
+		for k, v := range header {
+			h[k] = v
+		}
+		code, _, _ := fetch(t, c, "PUT", srv.URL+"/api/settings", strings.NewReader(`{"stats_days":30}`), h)
+		return code
+	}
+	if code := put(nil); code != http.StatusForbidden {
+		t.Fatalf("PUT with session, without X-CSRF-Token: %d", code)
+	}
+	if code := put(map[string]string{"X-CSRF-Token": "falsch"}); code != http.StatusForbidden {
+		t.Fatalf("PUT with a wrong X-CSRF-Token: %d", code)
+	}
+	if code := put(map[string]string{"X-CSRF-Token": token}); code != http.StatusOK {
+		t.Fatalf("PUT with X-CSRF-Token: %d", code)
+	}
+	// the bearer token still works without a session
+	if code, _, _ := fetch(t, http.DefaultClient, "PUT", srv.URL+"/api/settings", strings.NewReader(`{"stats_days":31}`),
+		map[string]string{"Content-Type": "application/json", "Authorization": "Bearer " + apiToken}); code != http.StatusOK {
+		t.Fatalf("PUT with bearer token: %d", code)
+	}
+
+	// logout without the token does not end the session
+	if code, _, _ := fetch(t, c, "POST", srv.URL+"/logout", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("logout without token: %d", code)
+	}
+	if code, _, _ := fetch(t, c, "GET", srv.URL+"/api/status", nil, nil); code != http.StatusOK {
+		t.Fatalf("session after a refused logout: %d", code)
+	}
+}
+
+func TestPages(t *testing.T) {
+	srv := newServer(t, Config{Password: password})
+	c := browser(t)
+	if code, _ := login(t, c, srv.URL, "admin", password); code != http.StatusSeeOther {
+		t.Fatalf("login: %d", code)
+	}
+	for path, want := range map[string][]string{
+		"/":             {"<h1", "Übersicht", "Zeitserver einrichten", "data-network-form", "192.0.2.123", "Abweichung im Zeitverlauf"},
+		"/sources":      {"Zeitquellen", "Zeitquelle hinzufügen", "data-create-source"},
+		"/clients":      {"Clients", "Anfragen im Zeitverlauf", "Zähler zurücksetzen", "In diesem Zeitraum hat kein Client gefragt."},
+		"/client-setup": {"Clients einrichten", "Der Zeitserver antwortet noch nicht"},
+		"/settings":     {"Einstellungen", "Netzwerk", "Zeitserver und Zugriff", "Ratenlimit", "Rückfallebene ohne Zeitquelle", "Meldungen und Statistik"},
+	} {
+		code, page, _ := fetch(t, c, "GET", srv.URL+path, nil, nil)
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d\n%.1000s", path, code, page)
+		}
+		for _, w := range want {
+			if !strings.Contains(page, w) {
+				t.Errorf("%s: %q missing", path, w)
+			}
+		}
+		if strings.Contains(page, apiToken) {
+			t.Fatalf("%s: the API token is in the page", path)
+		}
+	}
+
+	// the network is set: the settings show the address and the DNS name
+	_, page, _ := fetch(t, c, "GET", srv.URL+"/settings", nil, nil)
+	code, _, _ := fetch(t, c, "PUT", srv.URL+"/api/network",
+		strings.NewReader(`{"ip_mode":"managed","ipv4":"192.0.2.123","ipv6":"","dns_name":"zeit.muster.internal"}`),
+		map[string]string{"Content-Type": "application/json", "X-CSRF-Token": match(t, csrfMeta, page)})
+	if code != http.StatusOK {
+		t.Fatalf("PUT /api/network: %d", code)
+	}
+	_, page, _ = fetch(t, c, "GET", srv.URL+"/settings", nil, nil)
+	for _, w := range []string{"192.0.2.123", "Adresse ändern", "zeit.muster.internal"} {
+		if !strings.Contains(page, w) {
+			t.Errorf("/settings after the network: %q missing", w)
+		}
+	}
+
+	// assets
+	for _, p := range []string{"/ui/pk95.css", "/ui/pk95.js", "/static/time.js"} {
+		if code, _, h := fetch(t, c, "GET", srv.URL+p+"?v=1.0.0", nil, nil); code != http.StatusOK || h.Get("Cache-Control") == "" {
+			t.Errorf("%s: %d", p, code)
+		}
+	}
+}

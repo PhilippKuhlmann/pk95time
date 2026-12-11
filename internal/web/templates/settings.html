@@ -1,0 +1,149 @@
+{{/* Einstellungen: resources/views/modules/time/settings.blade.php of PK95 Core, without the PK95 DNS
+   badge (only Core keeps DNS records). Each section PUTs only its own keys (static/time.js,
+   timeSettings). settingsView */}}
+{{define "content"}}
+{{- $d := .Data}}
+{{- $intro := "mt-1 text-sm text-gray-500 dark:text-gray-400"}}
+{{- $panel := "rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3"}}
+<div data-page>
+    {{template "header-start" (dict "Title" "Einstellungen")}}
+    </div>
+
+    {{- if $d.LoadError}}
+    {{template "load-error" $d.LoadError}}
+    {{- else}}
+    <div x-data="timeSettings({{json $d.Server}}, {{json $d.Settings}}, {{json $d.Network.DNSName}})">
+        {{/* the own address */}}
+        <div class="{{$panel}}" data-section="network" x-on:time-wizard-close="wizardOpen = false">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                    <div class="{{template "card"}}">Netzwerk</div>
+                    <p class="{{$intro}}">Die eigene Adresse, auf der PK95 Time NTP beantwortet. Ändern startet chronyd neu: ein paar Sekunden ohne Antworten.</p>
+                </div>
+                {{- if $d.StateCode}}<span class="{{template "badge"}} {{$d.ServerState.Tone}}" data-server-state="{{$d.StateCode}}">{{$d.ServerState.Label}}</span>{{end}}
+            </div>
+            <template x-if="wizardOpen">
+                <div class="mt-4">{{template "network-wizard" $d.Wizard}}</div>
+            </template>
+            <div x-show="! wizardOpen">
+                {{- if $d.Configured}}
+                <dl class="mt-3 grid grid-cols-1 gap-x-6 gap-y-1.5 text-sm sm:grid-cols-[auto_1fr]" data-network>
+                    <dt class="text-gray-500 dark:text-gray-400">IPv4</dt><dd class="font-mono">{{$d.Network.IPv4}}</dd>
+                    <dt class="text-gray-500 dark:text-gray-400">IPv6</dt><dd class="font-mono">{{if $d.Network.IPv6}}{{$d.Network.IPv6}}{{else}}–{{end}}</dd>
+                    <dt class="text-gray-500 dark:text-gray-400">Art</dt><dd>{{if eq $d.Network.IPMode "existing"}}In Proxmox eingerichtet{{else}}Von PK95 Time angelegt{{end}}{{with $d.Network.Defaults.Interface}} (Schnittstelle {{.}}){{end}}</dd>
+                </dl>
+                {{- else}}
+                <p class="mt-3 text-sm text-amber-800 dark:text-amber-300" data-network-unconfigured>Noch keine Adresse: PK95 Time gleicht nur die Uhr ab und beantwortet keine Anfragen.</p>
+                {{- end}}
+                <div class="mt-3 flex flex-wrap gap-2">
+                    <button type="button" class="{{template "btn-gray"}}" x-on:click="wizardOpen = true" data-open-wizard>{{if $d.Configured}}Adresse ändern{{else}}Adresse einrichten{{end}}</button>
+                    {{- if $d.Configured}}
+                    <button type="button" class="{{template "btn-gray"}}" data-text="{{$d.RemoveText}}"
+                        x-on:click="removeNetwork($el.dataset.text)" data-remove-network>Adresse entfernen</button>
+                    {{- end}}
+                </div>
+                {{- if $d.Configured}}
+                <form x-on:submit.prevent="saveDnsName()" class="mt-4 flex flex-wrap items-end gap-2" data-dns-name>
+                    <div class="flex min-w-0 flex-col">
+                        <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="tm-dnsname">DNS-Name</label></div>
+                        <input id="tm-dnsname" type="text" x-model="dnsName" maxlength="253" autocomplete="off" spellcheck="false" placeholder="zeit.muster.internal"
+                            class="{{template "input"}} mt-1 w-full font-mono sm:w-80" :class="errors.dns_name && 'border-red-500'">
+                        <span class="{{template "hilfe"}}">Für die Anleitungen unter „Clients einrichten“. Leer: die IPv4-Adresse.</span>
+                        {{template "err" "dns_name"}}
+                    </div>
+                    <button type="submit" class="{{template "btn-blue"}} mb-6" :disabled="busy">Speichern</button>
+                </form>
+                {{- end}}
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2">
+            {{/* access */}}
+            <div class="{{$panel}}" data-section="access">
+                <div class="{{template "card"}}">Zeitserver und Zugriff</div>
+                <p class="{{$intro}}">Welche Netze die Zeit bekommen. Gesperrte Netze gehen vor erlaubten. Gilt sofort, ohne Neustart.</p>
+                <form x-on:submit.prevent="saveServer('access')" class="mt-3 flex flex-col gap-4">
+                    {{template "check" (dict "Model" "server.enabled" "Label" "Zeitserver eingeschaltet" "Help" "Aus: PK95 Time gleicht nur die eigene Uhr ab und beantwortet keine Anfragen (startet chronyd neu).")}}
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div class="flex min-w-0 flex-col">
+                            <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="tm-allow">Erlaubte Netze</label></div>
+                            <textarea id="tm-allow" rows="6" x-model="server.allow" class="{{template "textarea"}} mt-1" :class="errors['server.allow'] && 'border-red-500'"></textarea>
+                            <span class="{{template "hilfe"}}">Ein Netz pro Zeile (CIDR), höchstens 50. Eine einzelne Adresse gilt als /32 bzw. /128.</span>
+                            {{template "err" "server.allow"}}
+                        </div>
+                        <div class="flex min-w-0 flex-col">
+                            <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="tm-deny">Gesperrte Netze</label></div>
+                            <textarea id="tm-deny" rows="6" x-model="server.deny" class="{{template "textarea"}} mt-1" :class="errors['server.deny'] && 'border-red-500'"></textarea>
+                            <span class="{{template "hilfe"}}">Ein Netz pro Zeile, höchstens 50.</span>
+                            {{template "err" "server.deny"}}
+                        </div>
+                    </div>
+                    <div><button type="submit" class="{{template "btn-blue"}}" :disabled="busy">Speichern</button></div>
+                </form>
+            </div>
+
+            {{/* rate limit */}}
+            <div class="{{$panel}}" data-section="ratelimit">
+                <div class="{{template "card"}}">Ratenlimit</div>
+                <p class="{{$intro}}">Schützt vor Clients, die zu oft fragen. Abgewiesene Anfragen stehen unter „Clients“. Speichern startet chronyd neu.</p>
+                <form x-on:submit.prevent="saveServer('ratelimit')" class="mt-3 flex flex-col gap-4">
+                    {{template "check" (dict "Model" "server.ratelimit.enabled" "Label" "Ratenlimit eingeschaltet")}}
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                        {{template "number" (dict "ID" "tm-rl-int" "Model" "server.ratelimit.interval" "Label" "Abstand" "Min" -4 "Max" 12 "Help" "Mindestabstand im Mittel als Zweierpotenz in Sekunden, −4 bis 12 (3 = 8 s)")}}
+                        {{template "number" (dict "ID" "tm-rl-burst" "Model" "server.ratelimit.burst" "Label" "Spitze" "Min" 1 "Max" 255 "Help" "Anfragen, die kurz hintereinander erlaubt sind, 1 bis 255")}}
+                        {{template "number" (dict "ID" "tm-rl-leak" "Model" "server.ratelimit.leak" "Label" "Durchlass" "Min" 0 "Max" 4 "Help" "Jede 2^n-te Anfrage wird trotzdem beantwortet, 0 bis 4")}}
+                    </div>
+                    <div><button type="submit" class="{{template "btn-blue"}}" :disabled="busy">Speichern</button></div>
+                </form>
+            </div>
+
+            {{/* local fallback */}}
+            <div class="{{$panel}}" data-section="local">
+                <div class="{{template "card"}}">Rückfallebene ohne Zeitquelle</div>
+                <p class="{{$intro}}">Ist keine Zeitquelle erreichbar, antwortet PK95 Time aus der eigenen Uhr, damit die Clients sich nicht auseinanderlaufen. Speichern startet chronyd neu.</p>
+                <form x-on:submit.prevent="saveServer('local')" class="mt-3 flex flex-col gap-4">
+                    {{template "check" (dict "Model" "server.local.enabled" "Label" "Aus der eigenen Uhr antworten" "Help" "Aus: ohne Zeitquelle bekommen die Clients keine Zeit.")}}
+                    {{template "number" (dict "ID" "tm-local-stratum" "Model" "server.local.stratum" "Label" "Stratum" "Min" 1 "Max" 15 "Help" "1 bis 15, Standard 10: Clients bevorzugen jede echte Quelle.")}}
+                    {{template "check" (dict "Model" "server.local.orphan" "Label" "Orphan-Modus" "Help" "Mehrere Server mit Rückfallebene einigen sich auf eine gemeinsame Zeit.")}}
+                    <div><button type="submit" class="{{template "btn-blue"}}" :disabled="busy">Speichern</button></div>
+                </form>
+            </div>
+
+            {{/* app settings */}}
+            <div class="{{$panel}}" data-section="settings">
+                <div class="{{template "card"}}">Meldungen und Statistik</div>
+                <p class="{{$intro}}">Wann PK95 Time Ereignisse meldet und wie lange es Zahlen aufhebt.</p>
+                <form x-on:submit.prevent="saveSettings()" class="mt-3 flex flex-col gap-4">
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        {{- range $d.SettingDefs}}
+                        {{template "number" (dict "ID" (printf "tm-%s" .Key) "Model" (printf "s.%s" .Key) "Label" .Title "Min" .Min "Max" .Max "Help" .Help)}}
+                        {{- end}}
+                    </div>
+                    {{template "check" (dict "Model" "s.resolve_client_names" "Label" "Namen der Clients auflösen" "Help" "Rückwärtsauflösung (DNS) der Client-Adressen, eine Stunde zwischengespeichert.")}}
+                    <div><button type="submit" class="{{template "btn-blue"}}" :disabled="busy">Speichern</button></div>
+                </form>
+            </div>
+        </div>
+    </div>
+    {{- end}}
+</div>
+{{end}}
+
+{{/* x-input.checkbox: dict "Model" "Label" "Help" */}}
+{{define "check"}}
+<label class="inline-flex items-start gap-2">
+    <input type="checkbox" x-model="{{.Model}}" class="{{template "checkbox"}}">
+    <span class="text-sm text-gray-700 dark:text-gray-300">{{.Label}}
+        {{- if .Help}}<span class="block text-xs text-gray-500 dark:text-gray-400">{{.Help}}</span>{{end}}</span>
+</label>
+{{end}}
+
+{{/* x-field with a number input: dict "ID" "Model" "Label" "Min" "Max" "Help" */}}
+{{define "number"}}
+<div class="flex min-w-0 flex-col">
+    <div class="flex min-h-5 items-center justify-between gap-2"><label class="{{template "label"}}" for="{{.ID}}">{{.Label}}</label></div>
+    <input id="{{.ID}}" type="number" min="{{.Min}}" max="{{.Max}}" x-model="{{.Model}}" class="{{template "input"}} mt-1 w-32" :class="errors['{{.Model}}'] && 'border-red-500'">
+    <span class="{{template "hilfe"}}">{{.Help}}</span>
+    {{template "err" .Model}}
+</div>
+{{end}}
