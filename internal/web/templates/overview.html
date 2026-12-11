@@ -1,0 +1,136 @@
+{{/* Übersicht: resources/views/modules/time/overview.blade.php of PK95 Core. overviewView */}}
+{{define "content"}}
+{{- $d := .Data}}
+<div data-page x-data="timePage({{if $d.Unconfigured}}0{{else}}30{{end}})">
+    {{template "header-start" (dict "Title" "Übersicht" "Sub" "Zeitserver (NTP) für das LAN: wie gut die Uhr abgeglichen ist und ob der Server antwortet.")}}
+    </div>
+
+    {{- if $d.LoadError}}
+    {{template "load-error" $d.LoadError}}
+    {{- else}}
+    {{- $st := $d.Status}}
+    {{template "warnings" $d.Warnings}}
+
+    {{- if $d.Unconfigured}}
+    <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3 max-w-3xl" data-setup>
+        <div class="text-lg font-CoconPro text-gray-900 dark:text-gray-100">Zeitserver einrichten</div>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            PK95 Time beantwortet NTP-Anfragen auf einer eigenen IP-Adresse im LAN, nicht auf der des LXC: Port 123 des LXC
+            kann schon belegt sein (etwa vom chrony in PK95 AD). Bis die Adresse steht, gleicht PK95 Time nur die Uhr ab.
+        </p>
+        {{- if $d.NetworkError}}
+        <div class="flex flex-wrap items-center justify-between gap-3 p-4 shadow-xs transition rounded-xl border border-amber-300 bg-amber-50 dark:border-amber-700/60 dark:bg-amber-900/20 mt-4">
+            <div class="min-w-0 flex-1">
+                <div class="font-DINPro-bold text-amber-900 dark:text-amber-200">Die Netzwerkdaten fehlen</div>
+                <div class="text-sm text-amber-800 dark:text-amber-300">{{$d.NetworkError}}</div>
+            </div>
+        </div>
+        {{- else}}
+        <div class="mt-4">{{template "network-wizard" $d.Wizard}}</div>
+        {{- end}}
+    </div>
+    {{- end}}
+
+    {{- $sync := badge "sync" $st.Sync.State}}
+    {{- $server := badge "server" $st.Server.State}}
+    <div class="m-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+        {{/* synchronisation */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5" data-sync>
+            <div class="flex items-start justify-between gap-2">
+                <span class="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">Synchronisation</span>
+                <span class="{{template "badge"}} {{$sync.Tone}}" data-sync-state="{{$st.Sync.State}}">{{$sync.Label}}</span>
+            </div>
+            <p class="mt-2 text-lg font-medium break-all text-gray-900 dark:text-gray-100" data-reference>{{if $st.Sync.Reference}}{{$st.Sync.Reference}}{{else}}Keine Referenz{{end}}</p>
+            {{- if and $st.Sync.ReferenceIP (ne $st.Sync.ReferenceIP $st.Sync.Reference)}}
+            <p class="font-mono text-xs text-gray-500 dark:text-gray-400">{{$st.Sync.ReferenceIP}}</p>
+            {{- end}}
+            <dl class="mt-2 space-y-0.5 text-xs text-gray-500 dark:text-gray-400">
+                <div>Stratum {{if $st.Sync.Stratum}}{{$st.Sync.Stratum}}{{else}}–{{end}} · Schaltsekunde: {{leap $st.Sync.Leap}}</div>
+                <div {{if $st.Sync.LastSyncAt}}data-tip="{{when $st.Sync.LastSyncAt}}"{{end}}>Letzter Abgleich: {{if $st.Sync.LastSyncAt}}{{ago $st.Sync.LastSyncAt}}{{else}}noch keiner{{end}}</div>
+                {{- if $st.Sync.Since}}<div data-tip="{{when $st.Sync.Since}}">In diesem Zustand seit {{ago $st.Sync.Since}}</div>{{end}}
+                <div>chronyd {{chronyd $st.Chronyd.State}}{{if $st.Chronyd.Version}} · Version {{$st.Chronyd.Version}}{{end}}</div>
+            </dl>
+            {{- if and $st.Chronyd.LastExit (ne $st.Chronyd.State "running")}}
+            <p class="mt-2 text-xs text-rose-700 dark:text-rose-300">Zuletzt beendet: {{$st.Chronyd.LastExit}}</p>
+            {{- end}}
+        </div>
+
+        {{/* the host clock */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5" data-clock>
+            <div class="flex items-start justify-between gap-2">
+                <span class="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">Uhr des Proxmox-Hosts</span>
+                <time class="text-sm font-DINPro-bold text-gray-900 dark:text-gray-100 tabular-nums" x-data="timeClock({{$d.NowMs}})" x-text="t"></time>
+            </div>
+            <p class="mt-2 text-lg font-DINPro-bold text-gray-900 tabular-nums dark:text-gray-100" data-offset>{{signedMs $st.Sync.OffsetMS}}
+                <span class="text-sm font-normal text-gray-500 dark:text-gray-400">Abweichung</span></p>
+            <dl class="mt-2 space-y-0.5 text-xs text-gray-500 dark:text-gray-400">
+                <div>Schwankung (RMS) {{ms $st.Sync.RMSOffsetMS}}</div>
+                <div>Frequenz {{ppm $st.Sync.FrequencyPPM}}</div>
+            </dl>
+        </div>
+
+        {{/* the server */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5" data-server>
+            <div class="flex items-start justify-between gap-2">
+                <span class="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">Zeitserver</span>
+                <span class="{{template "badge"}} {{$server.Tone}}" data-server-state="{{$st.Server.State}}">{{$server.Label}}</span>
+            </div>
+            <ul class="mt-2 space-y-1.5 text-sm">
+                {{- range $family, $a := dict "ipv4" $st.Server.IPv4 "ipv6" $st.Server.IPv6}}
+                {{- if and $a $a.Address}}
+                <li data-address="{{$family}}">
+                    <span class="inline-flex items-center gap-1.5">
+                        <span class="h-2 w-2 shrink-0 rounded-full {{if $a.Listening}}bg-green-500{{else}}bg-rose-500{{end}}"
+                            data-tip="{{if $a.Listening}}antwortet{{else if $a.Present}}antwortet nicht{{else}}nicht vorhanden{{end}}"></span>
+                        <span class="text-xs text-gray-500 dark:text-gray-400">{{family $family}}</span>
+                    </span>
+                    {{template "copy" (dict "Value" $a.Address "Class" "font-mono break-all text-gray-900 dark:text-gray-100")}}
+                    {{- if $a.Error}}
+                    <p class="text-xs text-rose-700 dark:text-rose-300" data-address-error>{{$a.Error}}</p>
+                    {{- end}}
+                </li>
+                {{- end}}
+                {{- end}}
+            </ul>
+            {{- if $st.Server.Message}}
+            <p class="mt-2 text-xs text-gray-600 dark:text-gray-300" data-server-message>{{$st.Server.Message}}</p>
+            {{- end}}
+            <dl class="mt-2 space-y-0.5 text-xs text-gray-500 dark:text-gray-400">
+                {{- if and $st.Server.IPMode (not $d.Unconfigured)}}
+                <div>{{if eq $st.Server.IPMode "existing"}}Adresse aus Proxmox{{else}}Adresse von PK95 Time angelegt{{end}}{{if $st.Server.Interface}} · {{$st.Server.Interface}}{{end}}</div>
+                {{- end}}
+            </dl>
+            {{- if eq $st.Server.State "port_in_use"}}
+            <p class="mt-2 text-xs text-amber-800 dark:text-amber-300" data-port-hint>
+                Meist hält ein anderes chrony Port 123 auf allen Adressen (0.0.0.0:123), etwa das von PK95 AD. Es darf nur die Adresse des
+                Domänencontrollers binden oder gar keinen Server-Port (<span class="font-mono">port 0</span>).
+            </p>
+            {{- end}}
+        </div>
+    </div>
+
+    <p class="mx-3 flex gap-2 text-xs text-gray-500 dark:text-gray-400" data-clock-note>
+        {{icon "info" "mt-0.5 h-3.5 w-3.5 shrink-0" ""}}
+        <span>PK95 Time stellt die Uhr nicht (chronyd läuft mit <span class="font-mono">-x</span>, ein LXC darf die Uhr nicht setzen): Die Uhr stellt der
+            Proxmox-Host. PK95 Time misst sie gegen die Zeitquellen und gibt die korrigierte Zeit weiter. Die Abweichung zeigt also, wie gut der Proxmox-Host
+            seine Uhr hält.</span>
+    </p>
+
+    {{/* offset history */}}
+    <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-offset-history>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="{{template "card"}}">Abweichung im Zeitverlauf</div>
+            {{template "segments" $d.Ranges}}
+        </div>
+        {{- if $d.StatsError}}
+        <p class="mt-2 text-sm text-amber-800 dark:text-amber-300">{{$d.StatsError}}</p>
+        {{- else if not $d.HasOffsets}}
+        <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">Noch keine Messwerte.</p>
+        {{- else}}
+        {{template "offset-chart" $d.Chart}}
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Positiv: die Uhr des Proxmox-Hosts geht vor. Orange Punkte: ohne Zeitquelle (lokale Uhr oder nicht synchron).</p>
+        {{- end}}
+    </div>
+    {{- end}}
+</div>
+{{end}}

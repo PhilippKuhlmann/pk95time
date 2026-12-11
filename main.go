@@ -22,10 +22,11 @@ import (
 	"pk95time/internal/monitor"
 	"pk95time/internal/netcfg"
 	"pk95time/internal/store"
+	"pk95time/internal/web"
 )
 
 // version is set at build time (-ldflags "-X main.version=1.2.3").
-var version = "1.0.3"
+var version = "1.1.0"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -74,7 +75,10 @@ func run() error {
 	if env.CoreMode {
 		token = env.CoreToken
 	}
-	if len(token) < 32 {
+	switch {
+	case len(token) < 32 && env.UIEnabled():
+		slog.Info("no API token: the API answers only the web interface's session")
+	case len(token) < 32:
 		slog.Warn("no API token of at least 32 characters: only /core/health answers", "core_mode", env.CoreMode)
 	}
 
@@ -114,8 +118,23 @@ func run() error {
 	}
 	prober := chrony.Prober{Bin: env.Chronyd, User: chronyUserName, TempDir: tmp, Chown: chown}
 
-	handler := api.New(api.Deps{Version: version, CoreMode: env.CoreMode, Token: token, Store: st,
-		Monitor: mon, Prober: prober})
+	deps := api.Deps{Version: version, CoreMode: env.CoreMode, Token: token, Store: st,
+		Monitor: mon, Prober: prober}
+	var handler http.Handler
+	if env.UIEnabled() {
+		// the own web interface (README „Eigenständig mit Oberfläche“): the API also takes its session
+		sessions := web.NewSessions(nil)
+		deps.Session = sessions
+		ui, err := web.New(web.Config{Version: version, User: env.UIUser, Password: env.UIPassword,
+			PasswordHash: env.UIPasswordHash, API: api.New(deps), Sessions: sessions})
+		if err != nil {
+			return err
+		}
+		handler = ui
+		slog.Info("web interface on", "user", env.UIUser)
+	} else {
+		handler = api.New(deps)
+	}
 	srv := &http.Server{
 		Addr: env.Listen, Handler: handler,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,

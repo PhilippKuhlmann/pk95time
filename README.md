@@ -26,8 +26,10 @@ Teil von PK95 – läuft eigenständig oder unter [PK95 Core](https://github.com
 - **Clients:** welche Geräte die Zeit abfragen, wie oft, und welche Anfragen das Ratenlimit abgewiesen hat; Namen
   auf Wunsch per Reverse-DNS.
 - **Statistik:** Abweichung der Uhr und Anfragen über 24 Stunden, 7, 30 und 90 Tage.
-- **Anleitungen (unter PK95 Core):** wie Windows, Linux, macOS und Router die Zeit von PK95 Time holen, mit der
-  eigenen Adresse und dem DNS-Namen; ein Klick legt den Eintrag in PK95 DNS an.
+- **Anleitungen:** wie Windows, Linux, macOS und Router die Zeit von PK95 Time holen, mit der eigenen Adresse und
+  dem DNS-Namen; unter PK95 Core legt ein Klick den Eintrag in PK95 DNS an.
+- **Eigene Oberfläche (optional):** ohne Core dieselben Seiten im PK95-Design, mit Anmeldung, sobald ein Passwort
+  gesetzt ist (siehe [Eigenständig mit Oberfläche](#eigenständig-mit-oberfläche)).
 - **Meldungen:** an PK95 Core, wenn die Uhr nicht mehr synchron ist, eine Quelle ausfällt, die Abweichung zu groß
   wird oder Port 123 belegt ist.
 
@@ -93,8 +95,9 @@ LXC. Ist am LXC die Proxmox-Firewall mit IP-Filter aktiv, muss die neue Adresse 
 
 ## Eigenständig installieren (ohne Core)
 
-Ohne Core gibt es **keine Oberfläche**: Adresse, Quellen und Zugriff richtet man über die API ein
-([docs/api.md](docs/api.md)). Meldungen gehen ohne Core nirgendwohin; den Zustand liefert `GET /api/status`.
+Ohne Core richtet man Adresse, Quellen und Zugriff über die API ein ([docs/api.md](docs/api.md)) oder über die
+eigene Oberfläche (siehe [Eigenständig mit Oberfläche](#eigenständig-mit-oberfläche)). Meldungen gehen ohne Core
+nirgendwohin; den Zustand liefert `GET /api/status`.
 
 Voraussetzungen:
 
@@ -111,7 +114,7 @@ Voraussetzungen:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.0.3
+    image: ghcr.io/philippkuhlmann/pk95-time:1.1.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -151,17 +154,90 @@ api http://127.0.0.1:8123/api/status                                    # server
 - **Sicherung:** `docker compose stop` (chronyd schreibt dabei Drift-Datei und Messwerte), `./data` sichern, dann
   `docker compose start`.
 
+## Eigenständig mit Oberfläche
+
+Mit einem Passwort bringt PK95 Time eine eigene Weboberfläche im PK95-Design mit, auf demselben Port wie die API
+(8123). Sie hat dieselben Seiten wie unter Core: Übersicht, Zeitquellen, Clients, Clients einrichten und
+Einstellungen. Was nur Core kann (Einträge in PK95 DNS, der Hinweis für PK95 AD), fehlt.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-overview-dark.png">
+  <img alt="PK95 Time, eigene Oberfläche: Übersicht mit Synchronisation, Uhr des Hosts und Zeitserver" src="docs/screenshots/ui-overview-light.png">
+</picture>
+
+Ohne `PK95_UI_PASSWORD` und `PK95_UI_PASSWORD_HASH` ist die Oberfläche aus und alles bleibt wie oben beschrieben,
+auch unter Core.
+
+```bash
+docker run -d --name pk95-time --restart unless-stopped \
+  --network host --cap-add NET_ADMIN --cap-add NET_RAW \
+  -e PK95_UI_PASSWORD='ein-langes-passwort' \
+  -e TZ=Europe/Berlin \
+  -v ./data:/var/lib/pk95time \
+  ghcr.io/philippkuhlmann/pk95-time:1.1.0
+```
+
+Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
+
+```yaml
+services:
+  time:
+    image: ghcr.io/philippkuhlmann/pk95-time:1.1.0
+    container_name: pk95-time
+    restart: unless-stopped
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      PK95_UI_USER: admin
+      PK95_UI_PASSWORD_HASH: ${PK95_UI_PASSWORD_HASH:?PK95_UI_PASSWORD_HASH in .env setzen}
+      TZ: Europe/Berlin
+    volumes:
+      - ./data:/var/lib/pk95time
+```
+
+```bash
+# Hash erzeugen (htpasswd aus apache2-utils); die einfachen Anführungszeichen halten Compose von den $ fern
+echo "PK95_UI_PASSWORD_HASH='$(htpasswd -nbBC 12 '' 'ein-langes-passwort' | cut -d: -f2)'" > .env
+docker compose up -d
+```
+
+Dann `http://<Adresse der Maschine>:8123/` öffnen und anmelden. Ein Token ist mit Oberfläche nicht nötig; wer die API
+zusätzlich per Skript nutzt, setzt `PK95TIME_TOKEN` wie oben.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-login-dark.png">
+  <img alt="PK95 Time, eigene Oberfläche: Anmeldung" src="docs/screenshots/ui-login-light.png" width="49%">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-settings-dark.png">
+  <img alt="PK95 Time, eigene Oberfläche: Einstellungen mit Netzwerk, Zugriff und Ratenlimit" src="docs/screenshots/ui-settings-light.png" width="49%">
+</picture>
+
+- **Anmeldung:** ein Benutzer (`PK95_UI_USER`, Vorgabe `admin`). Ist `PK95_UI_PASSWORD_HASH` gesetzt, gilt nur der
+  Hash. Nach fünf Fehlversuchen von einer Adresse ist die Anmeldung 15 Minuten gesperrt.
+- **Sitzung:** im Speicher, also nach einem Neustart neu anmelden. Sie endet nach 12 Stunden ohne Nutzung, spätestens
+  nach 7 Tagen. Das Cookie ist `HttpOnly` und `SameSite=Strict`, hinter einem HTTPS-Proxy (`X-Forwarded-Proto: https`)
+  auch `Secure`.
+- **Schutz:** Formulare und alle ändernden API-Aufrufe brauchen das CSRF-Token der Sitzung. Der Browser bekommt nie
+  das API-Token; die Seiten lesen die API mit der Sitzung.
+- **Netz:** Die Oberfläche ist für das LAN gedacht. Von außen nur über einen Reverse-Proxy mit HTTPS erreichbar machen.
+- **Zeiten:** in der Zeitzone aus `TZ` (Vorgabe UTC).
+
 ## Konfiguration
 
 | Variable | Vorgabe | Bedeutung |
 |---|---|---|
-| `PK95TIME_TOKEN` | – | API-Token, eigenständig Pflicht (mindestens 32 Zeichen) |
+| `PK95TIME_TOKEN` | – | API-Token, eigenständig ohne Oberfläche Pflicht (mindestens 32 Zeichen) |
 | `PK95TIME_LISTEN` | `0.0.0.0:8123` | Adresse und Port der API |
 | `PK95TIME_DATA_DIR` | `/var/lib/pk95time` | Datenbank, chrony-Konfiguration, Drift-Datei und Messwerte |
 | `PK95TIME_RUN_DIR` | `/run/pk95time` | Befehls-Socket von chronyd, temporäre Dateien |
 | `PK95TIME_DEFAULT_IP` | – | Vorschlag für die Server-Adresse bei der Einrichtung; leer: die erste freie Adresse nach der eigenen |
 | `PK95TIME_CHRONY_USER` | `_chrony` | Benutzer, unter dem chronyd läuft |
 | `PK95TIME_CHRONYD`, `PK95TIME_CHRONYC` | `chronyd`, `chronyc` | Programme |
+| `PK95_UI_PASSWORD` | – | Passwort der eigenen Oberfläche; gesetzt: Oberfläche an |
+| `PK95_UI_PASSWORD_HASH` | – | dasselbe als bcrypt-Hash (`$2a$`, `$2b$`, `$2y$`); geht `PK95_UI_PASSWORD` vor |
+| `PK95_UI_USER` | `admin` | Benutzername der Oberfläche |
+| `TZ` | `UTC` | Zeitzone der Zeiten in der Oberfläche |
 
 Unter PK95 Core setzt Core zusätzlich `PK95_CORE_MODE`, `PK95_CORE_URL` und `PK95_CORE_TOKEN`; dann gilt
 `PK95_CORE_TOKEN` statt `PK95TIME_TOKEN`.

@@ -19,6 +19,25 @@ func TestFromEnv(t *testing.T) {
 	}
 }
 
+func TestFromEnvUI(t *testing.T) {
+	t.Setenv("PK95_UI_USER", "")
+	t.Setenv("PK95_UI_PASSWORD", "")
+	t.Setenv("PK95_UI_PASSWORD_HASH", "")
+	if e := FromEnv(); e.UIEnabled() || e.UIUser != "admin" {
+		t.Fatalf("without a password the interface is off and the user is admin: %+v", e)
+	}
+	t.Setenv("PK95_UI_PASSWORD", "beispiel")
+	if !FromEnv().UIEnabled() {
+		t.Fatal("PK95_UI_PASSWORD turns the interface on")
+	}
+	t.Setenv("PK95_UI_PASSWORD", "")
+	t.Setenv("PK95_UI_PASSWORD_HASH", " $2a$10$abc ")
+	t.Setenv("PK95_UI_USER", " zeit ")
+	if e := FromEnv(); !e.UIEnabled() || e.UIPasswordHash != "$2a$10$abc" || e.UIUser != "zeit" {
+		t.Fatalf("hash and user: %+v", e)
+	}
+}
+
 func TestSettingsValidate(t *testing.T) {
 	if errs := DefaultSettings().Validate(); len(errs) != 0 {
 		t.Fatalf("defaults: %v", errs)

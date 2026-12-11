@@ -1,0 +1,263 @@
+{{/*
+    Building blocks of the pages: the markup of ui-kit templates/components.html and of
+    Core's components (x-page-header, x-panel, x-callout, x-segments, x-copy, x-input.*) and
+    Time partials (warnings, command, offset-chart, network-wizard).
+*/}}
+
+{{define "btn-blue"}}items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex px-4 py-2 text-sm bg-cerulean-600 text-white hover:bg-cerulean-700 focus:ring-cerulean-500{{end}}
+{{define "btn-gray"}}items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex px-4 py-2 text-sm bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:ring-cerulean-500 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-600{{end}}
+{{define "btn-gray-sm"}}items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex px-3 py-1.5 text-xs bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:ring-cerulean-500 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-600{{end}}
+{{define "btn-gray-feld"}}items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex shrink-0 whitespace-nowrap px-3 py-2 text-sm leading-6 border border-transparent bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:ring-cerulean-500 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-600{{end}}
+{{define "btn-blue-sm-link"}}items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-800 inline-flex px-3 py-1.5 text-xs bg-cerulean-600 text-white hover:bg-cerulean-700 focus:ring-cerulean-500{{end}}
+{{define "symbol-blue"}}inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:hover:bg-gray-700 dark:focus:ring-offset-gray-800 text-cerulean-600 hover:border-cerulean-300 hover:bg-cerulean-50 focus:ring-cerulean-500 dark:text-cerulean-400{{end}}
+{{define "symbol-red"}}inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:hover:bg-gray-700 dark:focus:ring-offset-gray-800 text-red-600 hover:border-red-300 hover:bg-red-50 focus:ring-red-500 dark:text-red-400{{end}}
+{{define "symbol-gray"}}inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:hover:bg-gray-700 dark:focus:ring-offset-gray-800 text-gray-600 hover:border-gray-300 hover:bg-gray-50 focus:ring-cerulean-500 dark:text-gray-300{{end}}
+{{define "input"}}rounded-lg shadow-xs dark:bg-gray-700 dark:text-gray-100 disabled:opacity-60 border-gray-300 dark:border-gray-700 focus:border-cerulean-500 focus:ring-cerulean-500{{end}}
+{{define "select"}}w-full rounded-lg border bg-white px-3 py-2 text-base shadow-xs dark:bg-gray-700 text-gray-900 dark:text-gray-100 disabled:opacity-60 border-gray-300 dark:border-gray-700 focus:border-cerulean-500 dark:focus:border-cerulean-500 focus:ring-cerulean-500{{end}}
+{{define "textarea"}}w-full min-w-0 resize-y font-mono text-xs leading-relaxed rounded-lg shadow-xs dark:bg-gray-700 dark:text-gray-100 border-gray-300 dark:border-gray-700 focus:border-cerulean-500 focus:ring-cerulean-500{{end}}
+{{define "label"}}block font-medium text-sm text-gray-900 dark:text-gray-100{{end}}
+{{define "hilfe"}}mt-1 block text-xs text-gray-500 dark:text-gray-400{{end}}
+{{define "checkbox"}}mt-0.5 rounded border-gray-300 text-cerulean-600 focus:ring-cerulean-500 dark:border-gray-600 dark:bg-gray-700{{end}}
+{{define "card"}}font-DINPro-bold text-gray-900 dark:text-gray-100{{end}}
+{{define "badge"}}inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium{{end}}
+
+{{/* x-page-header without the actions and the closing tag: dict "Title" "Sub" */}}
+{{define "header-start"}}
+<div class="flex flex-wrap w-full items-center justify-between gap-3 px-3 pt-4 pb-1">
+    <div class="flex min-w-0 flex-col">
+        <h1 class="flex flex-wrap items-center gap-3 text-2xl font-CoconPro text-gray-900 dark:text-gray-100">{{.Title}}</h1>
+        {{- if .Sub}}
+        <div class="mt-0.5 text-sm text-gray-500 dark:text-gray-400">{{.Sub}}</div>
+        {{- end}}
+    </div>
+{{end}}
+
+{{/* x-callout ton="gelb": "PK95 Time antwortet nicht" */}}
+{{define "load-error"}}
+<div class="flex flex-wrap items-center justify-between gap-3 p-4 shadow-xs transition rounded-xl border border-amber-300 bg-amber-50 dark:border-amber-700/60 dark:bg-amber-900/20 m-3" data-load-error>
+    <div class="min-w-0 flex-1">
+        <div class="font-DINPro-bold text-amber-900 dark:text-amber-200">PK95 Time antwortet nicht</div>
+        <div class="text-sm text-amber-800 dark:text-amber-300">{{.}}</div>
+    </div>
+</div>
+{{end}}
+
+{{/* the field error of an Alpine form: errors[key] */}}
+{{define "err"}}
+<p x-show="errors['{{.}}']" x-cloak role="status" aria-live="polite" class="flex items-start gap-1.5 text-xs text-red-600 dark:text-red-400 mt-1.5">
+    <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <path fill-rule="evenodd" d="M18 10A8 8 0 11 2 10a8 8 0 0116 0zm-9-4a1 1 0 012 0v5a1 1 0 01-2 0V6zm1 9a1.25 1.25 0 110-2.5 1.25 1.25 0 010 2.5z" clip-rule="evenodd" />
+    </svg>
+    <span class="flex flex-col gap-0.5"><span x-text="errors['{{.}}']"></span></span>
+</p>
+{{end}}
+
+{{/* partials/warnings: warningsView */}}
+{{define "warnings"}}
+{{- if .Items}}
+<div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-4 m-3" data-warnings>
+    <ul class="space-y-2">
+        {{- range .Items}}
+        {{- $page := index $.Pages .Code}}
+        <li class="flex flex-wrap items-start gap-x-2 gap-y-1 text-sm" data-warning="{{.Code}}">
+            {{- if eq .Level "critical"}}{{icon "warn" "mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" "2"}}{{else}}{{icon "warn" "mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" "2"}}{{end}}
+            <span class="min-w-0 flex-1 basis-56 text-gray-800 dark:text-gray-200">{{if .Message}}{{.Message}}{{else}}{{.Code}}{{end}}</span>
+            {{- if and $page (ne $page $.Here)}}
+            <a href="{{pagePath $page}}" class="ml-6 shrink-0 text-sm font-medium text-cerulean-700 hover:underline sm:ml-0 dark:text-cerulean-300">{{pageLink $page}}</a>
+            {{- end}}
+        </li>
+        {{- end}}
+    </ul>
+</div>
+{{- end}}
+{{end}}
+
+{{/* x-segments variant="joined" as links: []segment */}}
+{{define "segments"}}
+<div class="flex rounded-lg border border-gray-200 bg-white p-0.5 dark:border-gray-700 dark:bg-gray-800" role="group" aria-label="Zeitraum" data-segments="joined">
+    {{- range .}}
+    <a href="{{.Href}}" data-swap aria-pressed="{{if .On}}true{{else}}false{{end}}"
+        class="rounded-md px-3 py-1 text-sm {{if .On}}bg-cerulean-600 text-white{{else}}text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700{{end}}">{{.Label}}</a>
+    {{- end}}
+</div>
+{{end}}
+
+{{/* x-segments variant="chips" as links: []segment */}}
+{{define "chips"}}
+<div class="flex flex-wrap gap-1" role="group" aria-label="Zeitraum der Liste" data-segments="chips">
+    {{- range .}}
+    <a href="{{.Href}}" data-swap aria-pressed="{{if .On}}true{{else}}false{{end}}"
+        class="rounded-lg border transition-colors px-3 py-1.5 text-sm {{if .On}}border-cerulean-600 bg-cerulean-600 text-white{{else}}border-gray-200 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700{{end}}">{{.Label}}</a>
+    {{- end}}
+</div>
+{{end}}
+
+{{/* x-copy: a value with a copy button; dict "Value" "Class" */}}
+{{define "copy"}}
+<span x-data="{ copied: false }" class="inline-flex items-center gap-1.5 min-w-0 {{.Class}}">
+    <span class="min-w-0 wrap-anywhere">{{.Value}}</span>
+    {{- template "copy-button" .Value}}
+</span>
+{{end}}
+
+{{define "copy-button"}}
+<button type="button" data-tip="Kopieren" aria-label="Kopieren" data-copy="{{.}}"
+    x-on:click="$kopieren($el.dataset.copy)"
+    class="shrink-0 text-gray-400 hover:text-cerulean-600 dark:text-gray-500 dark:hover:text-gray-300 focus:outline-hidden">
+    <svg x-show="!copied" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="w-4 h-4">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
+    </svg>
+    <svg x-show="copied" x-cloak xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" class="w-4 h-4 text-green-600 dark:text-green-400">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+    </svg>
+</button>
+{{end}}
+
+{{/* partials/command: dict "Text" "Caption" */}}
+{{define "command"}}
+<div class="mt-2">
+    {{- if .Caption}}<div class="text-xs text-gray-500 dark:text-gray-400">{{.Caption}}</div>{{end}}
+    <div class="mt-1 flex items-start gap-2 rounded-lg bg-gray-900 px-3 py-2">
+        <pre class="min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-relaxed whitespace-pre text-gray-100" data-command>{{.Text}}</pre>
+        <span x-data="{ copied: false }" class="inline-flex items-center gap-1.5 min-w-0 mt-0.5">{{template "copy-button" .Text}}</span>
+    </div>
+</div>
+{{end}}
+
+{{/* partials/offset-chart: offsetChart */}}
+{{define "offset-chart"}}
+<svg viewBox="0 0 {{.Width}} {{.Height}}" class="mt-3 w-full text-gray-400" role="img" aria-label="Abweichung der Uhr im Zeitverlauf" data-offset-chart>
+    {{- range .Grid}}
+    <line x1="{{$.M.Left}}" x2="{{subtract $.Width $.M.Right}}" y1="{{.Y}}" y2="{{.Y}}" class="{{if .Base}}stroke-gray-300 dark:stroke-gray-600{{else}}stroke-gray-100 dark:stroke-gray-700{{end}}" />
+    <text x="{{subtract $.M.Left 8}}" y="{{addf .Y 4}}" text-anchor="end" class="fill-current text-[11px]">{{.Label}}</text>
+    {{- end}}
+    {{- range .Labels}}
+    <text x="{{.X}}" y="{{subtract $.Height 6}}" text-anchor="middle" class="fill-current text-[11px]">{{.Text}}</text>
+    {{- end}}
+    {{- if .Path}}
+    <path d="{{.Path}}" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" class="stroke-cerulean-500" />
+    {{- end}}
+    {{- range .Dots}}
+    <g class="group" data-tip="{{.Tip}}">
+        <rect x="{{.Band.X}}" y="{{$.M.Top}}" width="{{.Band.W}}" height="{{addf $.PlotH 1}}" class="fill-transparent group-hover:fill-gray-100 dark:group-hover:fill-gray-700/50" />
+        {{- if .Bad}}
+        <circle cx="{{.X}}" cy="{{.Y}}" r="3" class="fill-amber-500" pointer-events="none" />
+        {{- end}}
+    </g>
+    {{- end}}
+</svg>
+{{end}}
+
+{{/* the requests chart of Core's clients page: requestsChart */}}
+{{define "requests-chart"}}
+<svg viewBox="0 0 {{.Width}} {{.Height}}" class="mt-3 w-full text-gray-400" role="img" aria-label="NTP-Anfragen im Zeitverlauf" data-requests-chart>
+    {{- range .Grid}}
+    <line x1="{{$.M.Left}}" x2="{{subtract $.Width $.M.Right}}" y1="{{.Y}}" y2="{{.Y}}" class="{{if .Base}}stroke-gray-300 dark:stroke-gray-600{{else}}stroke-gray-100 dark:stroke-gray-700{{end}}" />
+    <text x="{{subtract $.M.Left 8}}" y="{{addf .Y 4}}" text-anchor="end" class="fill-current text-[11px]">{{.Label}}</text>
+    {{- end}}
+    {{- range .Labels}}
+    <text x="{{.X}}" y="{{subtract $.Height 6}}" text-anchor="middle" class="fill-current text-[11px]">{{.Text}}</text>
+    {{- end}}
+    {{- range .Bars}}
+    <g class="group" data-tip="{{.Tip}}">
+        <rect x="{{.Band.X}}" y="{{$.M.Top}}" width="{{.Band.W}}" height="{{addf $.PlotH 1}}" class="fill-transparent group-hover:fill-gray-100 dark:group-hover:fill-gray-700/50" />
+        {{- range .Segs}}
+        <rect x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" class="{{if .Dropped}}fill-amber-500{{else}}fill-cerulean-500{{end}}" pointer-events="none" />
+        {{- end}}
+    </g>
+    {{- end}}
+</svg>
+{{end}}
+
+{{/*
+    partials/network-wizard: the own server address, managed (the app adds it) or existing
+    (configured in Proxmox), IPv4 required, IPv6 optional, each checked with "Prüfen". The
+    Alpine part timeNetwork (static/time.js) does what NetworkWizard.php does in Core.
+    wizardView.
+*/}}
+{{define "network-wizard"}}
+<form x-data="timeNetwork({{json .Network}})" x-on:submit.prevent="save()" class="grid grid-cols-1 gap-4 sm:grid-cols-2" data-network-form>
+    <div class="flex min-w-0 flex-col sm:col-span-2">
+        <div class="flex min-h-5 items-center justify-between gap-2">
+            <label class="{{template "label"}}" for="tm-ipmode">Adresse</label>
+        </div>
+        <select id="tm-ipmode" x-model="net.ip_mode" x-on:change="modeChanged()" class="{{template "select"}} mt-1 sm:w-auto">
+            {{- range .IPModes}}<option value="{{.Value}}">{{.Label}}</option>{{end}}
+        </select>
+        {{template "err" "ip_mode"}}
+    </div>
+
+    {{- range $family, $title := dict "ipv4" "IPv4-Adresse des Zeitservers" "ipv6" "IPv6-Adresse (optional)"}}
+    {{- $fam := "6"}}{{if eq $family "ipv4"}}{{$fam = "4"}}{{end}}
+    <div class="flex min-w-0 flex-col">
+        <div class="flex min-h-5 items-center justify-between gap-2">
+            <label class="{{template "label"}}" for="tm-{{$family}}">{{$title}}{{if eq $family "ipv4"}}<span class="ml-0.5 text-red-500" aria-hidden="true">*</span>{{end}}</label>
+        </div>
+        <div class="mt-1 flex flex-wrap gap-2">
+            <template x-if="net.ip_mode === 'existing'">
+                <select id="tm-{{$family}}" x-model="net.{{$family}}" x-on:change="delete checks.{{$family}}" class="{{template "select"}} w-full font-mono sm:w-64">
+                    {{- if eq $family "ipv6"}}<option value="">Ohne IPv6</option>{{end}}
+                    <template x-for="ip in hostIps({{$fam}})" :key="ip"><option :value="ip" x-text="ip" :selected="ip === net.{{$family}}"></option></template>
+                    {{- if eq $family "ipv4"}}<template x-if="hostIps(4).length === 0"><option value="">Keine Adresse im LXC</option></template>{{end}}
+                    <template x-if="net.{{$family}} !== '' && ! hostIps({{$fam}}).includes(net.{{$family}})"><option :value="net.{{$family}}" x-text="net.{{$family}} + ' (nicht im LXC)'" selected></option></template>
+                </select>
+            </template>
+            <template x-if="net.ip_mode !== 'existing'">
+                <input id="tm-{{$family}}" type="text" x-model.lazy="net.{{$family}}" x-on:change="net.{{$family}} = net.{{$family}}.trim(); delete checks.{{$family}}" autocomplete="off" spellcheck="false"
+                    placeholder="{{if eq $family "ipv4"}}192.0.2.123{{else}}2001:db8:5:1::123{{end}}" class="{{template "input"}} w-full font-mono sm:w-64"
+                    :class="errors.{{$family}} && 'border-red-500'">
+            </template>
+            <button type="button" class="{{template "btn-gray-feld"}}" x-on:click="check('{{$family}}')" :disabled="busy" data-ip-check="{{$family}}">Prüfen</button>
+        </div>
+        {{template "err" $family}}
+        <template x-if="checks.{{$family}}">
+            <p class="mt-1 flex items-start gap-1.5 text-sm"
+                :class="! checks.{{$family}}.ok ? 'text-rose-700 dark:text-rose-300' : (checks.{{$family}}.port_in_use ? 'text-amber-800 dark:text-amber-300' : 'text-green-700 dark:text-green-300')"
+                :data-ip-result="! checks.{{$family}}.ok ? 'taken' : (checks.{{$family}}.port_in_use ? 'port' : 'ok')">
+                <span x-show="checks.{{$family}}.ok && ! checks.{{$family}}.port_in_use">{{icon "check" "mt-0.5 h-4 w-4 shrink-0" "2"}}</span>
+                <span x-show="checks.{{$family}}.ok && checks.{{$family}}.port_in_use">{{icon "warn" "mt-0.5 h-4 w-4 shrink-0" "2"}}</span>
+                <span x-show="! checks.{{$family}}.ok">{{icon "x" "mt-0.5 h-4 w-4 shrink-0" "2"}}</span>
+                <span>
+                    <span x-text="checkText(checks.{{$family}})"></span>
+                    <span x-show="checks.{{$family}}.ok && checks.{{$family}}.port_in_use">Speichern geht trotzdem; der Zeitserver antwortet erst, wenn der Port frei ist (siehe unten).</span>
+                </span>
+            </p>
+        </template>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400" {{if eq $family "ipv4"}}data-ip-source{{end}}>
+            {{- if eq $family "ipv4"}}
+            <span x-show="net.ip_mode === 'existing'">Eine Adresse, die in Proxmox schon am LXC eingerichtet ist (etwa auf net1).</span>
+            <span x-show="net.ip_mode !== 'existing'">
+                {{- if eq $.Network.Defaults.IPv4Source "env"}}Vorschlag aus der Einstellung PK95TIME_DEFAULT_IP.
+                {{- else if eq $.Network.Defaults.IPv4Source "probe"}}Vorschlag: die erste freie Adresse nach der des LXC. Sie muss außerhalb des DHCP-Bereichs des Routers liegen.
+                {{- else}}Keine freie Adresse gefunden. Trage eine Adresse außerhalb des DHCP-Bereichs ein.{{end}}
+            </span>
+            {{- with $.Network.Defaults.Subnet4}} Netz {{.}}{{with $.Network.Defaults.Interface}} auf {{.}}{{end}}.{{end}}
+            {{- else}}
+            <span x-show="net.ip_mode === 'existing'">Leer lassen für nur IPv4.</span>
+            <span x-show="net.ip_mode !== 'existing'">
+                {{- if $.Network.Defaults.Prefixes6}}Eine freie Adresse in {{join $.Network.Defaults.Prefixes6 ", "}}. Leer lassen für nur IPv4.
+                {{- else}}Die Schnittstelle hat kein IPv6-Präfix. Leer lassen für nur IPv4.{{end}}
+            </span>
+            {{- end}}
+        </p>
+    </div>
+    {{- end}}
+
+    <div class="flex min-w-0 flex-col sm:col-span-2">
+        <div class="flex min-h-5 items-center justify-between gap-2">
+            <label class="{{template "label"}}" for="tm-dns">DNS-Name (optional)</label>
+        </div>
+        <input id="tm-dns" type="text" x-model.lazy="net.dns_name" maxlength="253" autocomplete="off" spellcheck="false" placeholder="zeit.muster.internal"
+            class="{{template "input"}} mt-1 w-full font-mono sm:w-96" :class="errors.dns_name && 'border-red-500'">
+        <span class="{{template "hilfe"}}">Erscheint in den Anleitungen unter „Clients einrichten“, z. B. zeit.muster.internal. PK95 Time legt keinen DNS-Eintrag an.</span>
+        {{template "err" "dns_name"}}
+    </div>
+
+    <div class="flex flex-wrap justify-end gap-2 sm:col-span-2">
+        {{- if .Cancel}}
+        <button type="button" class="{{template "btn-gray"}}" x-on:click="$dispatch('time-wizard-close')">Abbrechen</button>
+        {{- end}}
+        <button type="submit" class="{{template "btn-blue"}}" :disabled="busy" data-save-network>{{.Submit}}</button>
+    </div>
+</form>
+{{end}}

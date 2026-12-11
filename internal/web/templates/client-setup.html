@@ -1,0 +1,178 @@
+{{/* Clients einrichten: resources/views/modules/time/client-setup.blade.php of PK95 Core, without
+   the PK95 DNS records and the PK95 AD hint (only Core has them). clientSetupView */}}
+{{define "content"}}
+{{- $d := .Data}}
+{{- $link := "text-cerulean-700 hover:underline dark:text-cerulean-300"}}
+{{- $intro := "mt-1 text-sm text-gray-600 dark:text-gray-300"}}
+<div data-page>
+    {{template "header-start" (dict "Title" "Clients einrichten" "Sub" "So holen sich Rechner, Server und Router die Zeit von PK95 Time.")}}
+    </div>
+
+    {{- if $d.LoadError}}
+    {{template "load-error" $d.LoadError}}
+    {{- else if not $d.Setup.Ready}}
+    <div class="flex flex-wrap items-center justify-between gap-3 p-4 shadow-xs transition rounded-xl border border-amber-300 bg-amber-50 dark:border-amber-700/60 dark:bg-amber-900/20 m-3" data-not-ready>
+        <div class="min-w-0 flex-1">
+            <div class="font-DINPro-bold text-amber-900 dark:text-amber-200">Der Zeitserver antwortet noch nicht</div>
+            <div class="text-sm text-amber-800 dark:text-amber-300">{{if $d.Setup.Message}}{{$d.Setup.Message}}{{else}}Der Zeitserver beantwortet noch keine Anfragen.{{end}}</div>
+        </div>
+        <div class="flex flex-wrap gap-2"><a href="/" class="{{template "btn-blue-sm-link"}}">Zur Übersicht</a></div>
+    </div>
+    {{- else}}
+    {{- $s := $d.Setup}}
+    {{/* the server */}}
+    <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-server-address>
+        <div class="{{template "card"}}">Adresse des Zeitservers</div>
+        <dl class="mt-2 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+            {{- if $s.DNSName}}
+            <dt class="text-gray-500 dark:text-gray-400">DNS-Name</dt><dd>{{template "copy" (dict "Value" $s.DNSName "Class" "font-mono")}}</dd>
+            {{- end}}
+            <dt class="text-gray-500 dark:text-gray-400">IPv4</dt><dd>{{template "copy" (dict "Value" $s.IPv4 "Class" "font-mono")}}</dd>
+            {{- if $s.IPv6}}
+            <dt class="text-gray-500 dark:text-gray-400">IPv6</dt><dd>{{template "copy" (dict "Value" $s.IPv6 "Class" "font-mono")}}</dd>
+            {{- end}}
+            <dt class="text-gray-500 dark:text-gray-400">Port</dt><dd class="font-mono">{{if $s.Port}}{{$s.Port}}{{else}}123{{end}}/udp</dd>
+            <dt class="text-gray-500 dark:text-gray-400">Erlaubte Netze</dt>
+            <dd class="font-mono text-xs" data-allow>{{$d.Allow}}</dd>
+        </dl>
+        <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+            Nur Clients aus den erlaubten Netzen bekommen eine Antwort (<a href="/settings" class="{{$link}}">Einstellungen</a>).
+            In den Anleitungen steht {{if $s.DNSName}}der DNS-Name{{else}}die IPv4-Adresse{{end}}{{if $s.IPv6}}; statt dessen geht auch die IPv6-Adresse <span class="font-mono">{{$s.IPv6}}</span>{{end}}.
+            {{- if not $s.DNSName}} Mit einem DNS-Namen (Einstellungen → Netzwerk) lassen sich die Clients später leichter umziehen.{{end}}
+        </p>
+        {{- if not $s.Synchronized}}
+        <p class="mt-2 text-sm text-amber-800 dark:text-amber-300" data-not-synced>PK95 Time ist gerade nicht mit einer Zeitquelle synchron (Stratum {{$s.Stratum}}). Clients bekommen trotzdem eine Antwort, aber keine verlässliche.</p>
+        {{- end}}
+    </div>
+
+    {{/* the Proxmox host that runs PK95 Time keeps its own sources: it is the clock */}}
+    <div class="m-3 flex gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100" data-proxmox-warning>
+        {{icon "warn" "mt-0.5 h-5 w-5 shrink-0" "2"}}
+        <div>
+            <div class="font-DINPro-bold">Die eine Ausnahme: der Proxmox-Host, auf dem PK95 Time läuft</div>
+            <p class="mt-1">
+                Für alle anderen Geräte ist PK95 Time der Zeitserver. Dieser eine Host aber behält seine eigenen Quellen (PTB oder Pool), denn
+                <strong>er ist die Uhr</strong>: PK95 Time läuft als Container auf ihm und hat keine eigene Uhr. Es nimmt die Uhrzeit des Hosts,
+                prüft sie gegen die PTB und verteilt sie im Netz.
+            </p>
+            <ol class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-time-chain>
+                <li class="rounded bg-white/70 px-2 py-0.5 dark:bg-gray-900/40">PTB / NTP-Pool</li><li aria-hidden="true">→</li>
+                <li class="rounded bg-white/70 px-2 py-0.5 font-medium dark:bg-gray-900/40">Proxmox-Host (stellt die Uhr)</li><li aria-hidden="true">→</li>
+                <li class="rounded bg-white/70 px-2 py-0.5 font-medium dark:bg-gray-900/40">PK95 Time (verteilt sie)</li><li aria-hidden="true">→</li>
+                <li class="rounded bg-white/70 px-2 py-0.5 dark:bg-gray-900/40">PCs, VMs, PK95 AD, Router …</li>
+            </ol>
+            <p class="mt-2">
+                Holte sich der Host seine Zeit bei PK95 Time, bekäme er nur seine eigene Uhrzeit zurück, und niemand würde sie mehr korrigieren.
+                Weitere Proxmox-Hosts, auf denen PK95 Time nicht läuft, dürfen PK95 Time ganz normal nutzen.
+            </p>
+        </div>
+    </div>
+
+    {{/* LXC containers share the host clock: nothing to set up */}}
+    <div class="m-3 flex gap-3 rounded-xl border border-cerulean-200 bg-cerulean-50 p-4 text-sm text-cerulean-900 dark:border-cerulean-800 dark:bg-cerulean-900/20 dark:text-cerulean-100" data-lxc-note>
+        {{icon "info" "mt-0.5 h-5 w-5 shrink-0" "2"}}
+        <div>
+            <div class="font-DINPro-bold">LXC-Container auf Proxmox: nichts einrichten</div>
+            <p class="mt-1">
+                Container teilen sich die Uhr mit dem Proxmox-Host und dürfen sie nicht stellen. Sie haben die Zeit des Hosts automatisch.
+                chrony und systemd-timesyncd starten in einem Container deshalb gar nicht
+                (<span class="font-mono">ConditionCapability=CAP_SYS_TIME was not met</span> bzw. <span class="font-mono">ConditionVirtualization=!container</span>) – das ist kein Fehler.
+                Wie genau die Uhr ist, hängt allein am Host; seine Abweichung zeigt die <a href="/" class="font-medium underline">Übersicht</a>.
+            </p>
+            <p class="mt-1">Einrichten lohnt sich bei Geräten mit eigener Uhr: virtuelle Maschinen, PCs, Server, NAS, Router, Drucker.</p>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 xl:grid-cols-2">
+        {{/* Windows */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-setup-os="windows">
+            <div class="{{template "card"}}">Windows (einzelner Rechner)</div>
+            <p class="{{$intro}}">In einer Eingabeaufforderung als Administrator:</p>
+            {{template "command" (dict "Text" (index $d.Cmd "windows"))}}
+            {{template "command" (dict "Text" "w32tm /query /status" "Caption" (index $d.Cmd "windows-caption"))}}
+            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">Der Dienst „Windows-Zeitgeber“ (w32time) muss laufen; sonst vorher <span class="font-mono">net start w32time</span>.</p>
+        </div>
+
+        {{/* Windows domain */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-setup-os="windows-domain">
+            <div class="{{template "card"}}">Windows in einer Domäne</div>
+            <p class="{{$intro}}">
+                Domänenmitglieder holen ihre Zeit vom Domänencontroller, nicht von einem eigenen Server: An ihnen nichts ändern. Den Domänencontroller
+                mit der Rolle PDC-Emulator auf PK95 Time stellen, die anderen DCs und alle Mitglieder folgen ihm.
+            </p>
+            {{template "command" (dict "Text" (index $d.Cmd "windows-pdc") "Caption" "Auf einem Windows-PDC-Emulator:")}}
+            <p class="mt-2 text-sm text-gray-600 dark:text-gray-300">
+                Oder per Gruppenrichtlinie, nur für den PDC-Emulator (etwa mit einem WMI-Filter): „Computerkonfiguration → Administrative Vorlagen → System →
+                Windows-Zeitdienst → Zeitanbieter → Windows-NTP-Client konfigurieren“ mit NtpServer <span class="font-mono">{{$d.Addr}},0x8</span> und Type NTP.
+            </p>
+        </div>
+
+        {{/* Linux chrony */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-setup-os="chrony">
+            <div class="{{template "card"}}">Linux mit chrony</div>
+            <p class="{{$intro}}">Eine eigene Quellen-Datei anlegen, dann die Quellen neu laden:</p>
+            {{template "command" (dict "Text" (index $d.Cmd "chrony") "Caption" "/etc/chrony/sources.d/pk95.sources")}}
+            {{template "command" (dict "Text" "chronyc reload sources\nchronyc sources")}}
+            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">Soll nur PK95 Time gelten, die <span class="font-mono">pool</span>-Zeilen in <span class="font-mono">/etc/chrony/chrony.conf</span> auskommentieren. Auf Red Hat und Fedora steht die Zeile in <span class="font-mono">/etc/chrony.conf</span>.</p>
+        </div>
+
+        {{/* systemd-timesyncd (Debian, Ubuntu, Raspberry Pi OS, Arch …) */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-setup-os="timesyncd">
+            <div class="{{template "card"}}">Linux mit systemd-timesyncd</div>
+            <p class="{{$intro}}">Der Zeitdienst vieler Debian-, Ubuntu- und Raspberry-Pi-Systeme. Die Einstellung kommt in eine eigene Datei, damit ein Paket-Update sie nicht überschreibt.</p>
+            <ol class="mt-3 space-y-3 text-sm text-gray-700 dark:text-gray-200">
+                <li data-step="1">
+                    <span class="font-medium">1. Einstellung anlegen</span>
+                    {{template "command" (dict "Text" (index $d.Cmd "timesyncd"))}}
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400"><span class="font-mono">FallbackNTP</span> greift nur, wenn PK95 Time nicht erreichbar ist. Soll ausschließlich PK95 Time gelten, die Zeile weglassen.</p>
+                </li>
+                <li data-step="2">
+                    <span class="font-medium">2. Einschalten und neu starten</span>
+                    {{template "command" (dict "Text" "sudo timedatectl set-ntp true\nsudo systemctl restart systemd-timesyncd")}}
+                </li>
+                <li data-step="3">
+                    <span class="font-medium">3. Prüfen</span>
+                    {{template "command" (dict "Text" "timedatectl timesync-status")}}
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Bei <span class="font-mono">Server:</span> steht {{$d.Addr}}, <span class="font-mono">Packet count</span> ist größer als 0. Nach ein, zwei Minuten erscheint der Rechner unter <a href="/clients" class="font-medium {{$link}}">Clients</a>.</p>
+                </li>
+            </ol>
+            <div class="mt-4 border-t border-gray-100 pt-3 dark:border-gray-700" data-timesyncd-help>
+                <div class="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">Wenn es nicht klappt</div>
+                <ul class="mt-1 list-disc space-y-1 pl-5 text-xs text-gray-600 dark:text-gray-300">
+                    <li><strong>Kein Paket kommt an:</strong> Das Netz des Rechners muss unter <a href="/settings" class="font-medium {{$link}}">Einstellungen</a> erlaubt sein, und keine Firewall darf UDP-Port 123 zu {{$d.Addr}} sperren.</li>
+                    <li><strong>Auf dem Rechner läuft chrony oder ntpd:</strong> Dann ist timesyncd meist aus. Den Server dort eintragen (Abschnitt „Linux mit chrony“).</li>
+                    <li><strong>Proxmox-Host:</strong> nicht umstellen, siehe Hinweis oben.</li>
+                </ul>
+            </div>
+        </div>
+
+        {{/* macOS */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-setup-os="macos">
+            <div class="{{template "card"}}">macOS</div>
+            <p class="{{$intro}}">Im Terminal (oder Systemeinstellungen → Allgemein → Datum &amp; Uhrzeit → Quelle):</p>
+            {{template "command" (dict "Text" (index $d.Cmd "macos"))}}
+        </div>
+
+        {{/* FRITZ!Box */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-setup-os="fritzbox">
+            <div class="{{template "card"}}">FRITZ!Box</div>
+            <p class="{{$intro}}">
+                Heimnetz → Netzwerk → Netzwerkeinstellungen → Zeitsynchronisation: als Zeitserver {{template "copy" (dict "Value" $s.IPv4 "Class" "font-mono")}} eintragen
+                (die IPv4-Adresse, die FRITZ!Box kennt interne Namen meist nicht). Optional „FRITZ!Box als Zeitserver im Heimnetz bereitstellen“
+                ausschalten, damit die Geräte PK95 Time direkt fragen.
+            </p>
+        </div>
+
+        {{/* DHCP option 42 */}}
+        <div class="rounded-xl border border-gray-200 bg-white shadow-xs dark:border-gray-700 dark:bg-gray-800 p-5 m-3" data-setup-os="dhcp">
+            <div class="{{template "card"}}">DHCP-Option 42 (NTP-Server)</div>
+            <p class="{{$intro}}">
+                Der DHCP-Server kann die Adresse an alle Geräte verteilen. Option 42 enthält nur IP-Adressen: {{template "copy" (dict "Value" $s.IPv4 "Class" "font-mono")}}.
+                Windows wertet die Option nicht aus, Linux (NetworkManager, systemd-networkd) und viele Geräte schon.
+            </p>
+            {{template "command" (dict "Text" (index $d.Cmd "dnsmasq") "Caption" "dnsmasq (z. B. Pi-hole):")}}
+        </div>
+    </div>
+    {{- end}}
+</div>
+{{end}}

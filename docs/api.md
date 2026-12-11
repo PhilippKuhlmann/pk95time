@@ -35,6 +35,13 @@ The same as PK95 DynDNS and PK95 File:
 **Standalone:** `Authorization: Bearer <PK95TIME_TOKEN>` (at least 32 chars). Without `PK95TIME_TOKEN` only
 `/core/health` answers.
 
+**Own web interface** (`PK95_UI_PASSWORD` or `PK95_UI_PASSWORD_HASH` set, any mode): `/api/*` also accepts the
+interface's session cookie `pk95time_session` (from `POST /login`). With a session, `GET`/`HEAD` need nothing more;
+every other method needs the session's CSRF token in `X-CSRF-Token`, else `403 {"error": "Die Sitzung ist abgelaufen
+oder das Formular veraltet. Bitte die Seite neu laden."}`. A bearer token always works as before; `/core/*` takes
+only the bearer token. The interface itself answers `/`, `/sources`, `/clients`, `/client-setup`, `/settings`,
+`/login`, `/logout`, `/ui/*` and `/static/*`; without a password these paths behave as before (404).
+
 ## Core protocol routes
 
 - `GET /core/health` → `200 {"ok": true, "version": "1.0.0", "state": "serving"}` as soon as the API serves requests

@@ -22,7 +22,15 @@ type Env struct {
 	Token     string // standalone API token
 	Chronyd   string
 	Chronyc   string
+
+	// The standalone web interface (internal/web): on only with a password.
+	UIUser         string // PK95_UI_USER, default admin
+	UIPassword     string // PK95_UI_PASSWORD
+	UIPasswordHash string // PK95_UI_PASSWORD_HASH (bcrypt), wins over UIPassword
 }
+
+// UIEnabled reports whether the web interface runs: only with a password.
+func (e Env) UIEnabled() bool { return e.UIPassword != "" || e.UIPasswordHash != "" }
 
 // FromEnv reads the environment.
 func FromEnv() Env {
@@ -37,6 +45,10 @@ func FromEnv() Env {
 		Token:     os.Getenv("PK95TIME_TOKEN"),
 		Chronyd:   getenv("PK95TIME_CHRONYD", "chronyd"),
 		Chronyc:   getenv("PK95TIME_CHRONYC", "chronyc"),
+
+		UIUser:         strings.TrimSpace(getenv("PK95_UI_USER", "admin")),
+		UIPassword:     os.Getenv("PK95_UI_PASSWORD"),
+		UIPasswordHash: strings.TrimSpace(os.Getenv("PK95_UI_PASSWORD_HASH")),
 	}
 }
 
