@@ -92,7 +92,7 @@ jobs:
           # Pull requests build the image to prove it builds, but push nothing.
           push: ${{ github.event_name != 'pull_request' }}
           # SemVer only from a tag (v1.2.3): the Core module checks the version.
-          build-args: VERSION=${{ startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.version || '1.1.0' }}
+          build-args: VERSION=${{ startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.version || '1.1.1' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

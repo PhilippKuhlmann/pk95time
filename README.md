@@ -114,7 +114,7 @@ Voraussetzungen:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.1.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.1.1
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -188,7 +188,7 @@ docker run -d --name pk95-time --restart unless-stopped \
   -e PK95_UI_PASSWORD='ein-langes-passwort' \
   -e TZ=Europe/Berlin \
   -v ./data:/var/lib/pk95time \
-  ghcr.io/philippkuhlmann/pk95-time:1.1.0
+  ghcr.io/philippkuhlmann/pk95-time:1.1.1
 ```
 
 Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
@@ -196,7 +196,7 @@ Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.1.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.1.1
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host

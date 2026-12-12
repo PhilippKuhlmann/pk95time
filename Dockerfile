@@ -7,12 +7,12 @@
 # the clock; the Proxmox host keeps the clock and takes its time from external sources.
 
 # The build stage runs on the builder's platform and cross-compiles (faster than Go under QEMU).
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-trixie AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=1.1.0
+ARG VERSION=1.1.1
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 # Pure Go (modernc.org/sqlite): static binary, builds for arm64 without cgo.
