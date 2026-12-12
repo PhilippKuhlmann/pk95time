@@ -165,6 +165,20 @@ Einstellungen. Was nur Core kann (Einträge in PK95 DNS, der Hinweis für PK95 A
   <img alt="PK95 Time, eigene Oberfläche: Übersicht mit Synchronisation, Uhr des Hosts und Zeitserver" src="docs/screenshots/ui-overview-light.png">
 </picture>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-sources-dark.png">
+  <img alt="PK95 Time, eigene Oberfläche: Zeitquellen mit Zustand, Stratum und Abweichung je Server" src="docs/screenshots/ui-sources-light.png">
+</picture>
+
+*Zeitquellen in der eigenen Oberfläche: dieselbe Seite wie unter Core, mit Test, Bearbeiten und Abschalten je Quelle.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-clients-dark.png">
+  <img alt="PK95 Time, eigene Oberfläche: Clients mit Anfragen im Zeitverlauf" src="docs/screenshots/ui-clients-light.png">
+</picture>
+
+*Clients in der eigenen Oberfläche: Anfragen im Zeitverlauf, Abstand und abgewiesene Anfragen je Gerät.*
+
 Ohne `PK95_UI_PASSWORD` und `PK95_UI_PASSWORD_HASH` ist die Oberfläche aus und alles bleibt wie oben beschrieben,
 auch unter Core.
 
