@@ -28,8 +28,8 @@ Teil von PK95 – läuft eigenständig oder unter [PK95 Core](https://github.com
 - **Statistik:** Abweichung der Uhr und Anfragen über 24 Stunden, 7, 30 und 90 Tage.
 - **Anleitungen:** wie Windows, Linux, macOS und Router die Zeit von PK95 Time holen, mit der eigenen Adresse und
   dem DNS-Namen; unter PK95 Core legt ein Klick den Eintrag in PK95 DNS an.
-- **Eigene Oberfläche (optional):** ohne Core dieselben Seiten im PK95-Design, mit Anmeldung, sobald ein Passwort
-  gesetzt ist (siehe [Eigenständig mit Oberfläche](#eigenständig-mit-oberfläche)).
+- **Eigene Oberfläche (optional):** ohne Core dieselben Seiten im PK95-Design, mit Anmeldung wie in Core (Passwort,
+  „Angemeldet bleiben“, Passkeys), sobald ein Passwort gesetzt ist (siehe [Eigenständig mit Oberfläche](#eigenständig-mit-oberfläche)).
 - **Meldungen:** an PK95 Core, wenn die Uhr nicht mehr synchron ist, eine Quelle ausfällt, die Abweichung zu groß
   wird oder Port 123 belegt ist.
 
@@ -114,7 +114,7 @@ Voraussetzungen:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.1.1
+    image: ghcr.io/philippkuhlmann/pk95-time:1.2.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -186,9 +186,10 @@ auch unter Core.
 docker run -d --name pk95-time --restart unless-stopped \
   --network host --cap-add NET_ADMIN --cap-add NET_RAW \
   -e PK95_UI_PASSWORD='ein-langes-passwort' \
+  -e PK95_UI_URL=https://time.example.com \
   -e TZ=Europe/Berlin \
   -v ./data:/var/lib/pk95time \
-  ghcr.io/philippkuhlmann/pk95-time:1.1.1
+  ghcr.io/philippkuhlmann/pk95-time:1.2.0
 ```
 
 Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
@@ -196,7 +197,7 @@ Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.1.1
+    image: ghcr.io/philippkuhlmann/pk95-time:1.2.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -204,6 +205,7 @@ services:
     environment:
       PK95_UI_USER: admin
       PK95_UI_PASSWORD_HASH: ${PK95_UI_PASSWORD_HASH:?PK95_UI_PASSWORD_HASH in .env setzen}
+      PK95_UI_URL: https://time.example.com   # für Passkeys, sonst weglassen
       TZ: Europe/Berlin
     volumes:
       - ./data:/var/lib/pk95time
@@ -215,23 +217,38 @@ echo "PK95_UI_PASSWORD_HASH='$(htpasswd -nbBC 12 '' 'ein-langes-passwort' | cut 
 docker compose up -d
 ```
 
-Dann `http://<Adresse der Maschine>:8123/` öffnen und anmelden. Ein Token ist mit Oberfläche nicht nötig; wer die API
-zusätzlich per Skript nutzt, setzt `PK95TIME_TOKEN` wie oben.
+Dann `http://<Adresse der Maschine>:8123/` öffnen (oder die Adresse des Reverse-Proxys) und anmelden. Ein Token ist
+mit Oberfläche nicht nötig; wer die API zusätzlich per Skript nutzt, setzt `PK95TIME_TOKEN` wie oben.
+
+**Passkeys** gehen wie in Core: Auf der Anmeldeseite steht unter „Anmelden“ der Knopf „Mit Passkey anmelden“, im
+Benutzermenü unter „Passkeys“ legt man sie an und entfernt sie. Sie brauchen `PK95_UI_URL`, die Adresse, unter der
+der Browser die Oberfläche öffnet, mit HTTPS und Hostnamen (etwa `https://time.example.com` hinter einem
+Reverse-Proxy). Eine IP-Adresse geht nicht, `http://` nur für `localhost`. Ohne `PK95_UI_URL` gibt es keinen
+Passkey-Knopf; Anmelden mit dem Passwort geht immer.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-login-dark.png">
   <img alt="PK95 Time, eigene Oberfläche: Anmeldung" src="docs/screenshots/ui-login-light.png" width="49%">
 </picture>
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-account-dark.png">
+  <img alt="PK95 Time, eigene Oberfläche: Passkeys anlegen und entfernen" src="docs/screenshots/ui-account-light.png" width="49%">
+</picture>
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ui-settings-dark.png">
-  <img alt="PK95 Time, eigene Oberfläche: Einstellungen mit Netzwerk, Zugriff und Ratenlimit" src="docs/screenshots/ui-settings-light.png" width="49%">
+  <img alt="PK95 Time, eigene Oberfläche: Einstellungen mit Netzwerk, Zugriff und Ratenlimit" src="docs/screenshots/ui-settings-light.png">
 </picture>
 
 - **Anmeldung:** ein Benutzer (`PK95_UI_USER`, Vorgabe `admin`). Ist `PK95_UI_PASSWORD_HASH` gesetzt, gilt nur der
   Hash. Nach fünf Fehlversuchen von einer Adresse ist die Anmeldung 15 Minuten gesperrt.
-- **Sitzung:** im Speicher, also nach einem Neustart neu anmelden. Sie endet nach 12 Stunden ohne Nutzung, spätestens
-  nach 7 Tagen. Das Cookie ist `HttpOnly` und `SameSite=Strict`, hinter einem HTTPS-Proxy (`X-Forwarded-Proto: https`)
-  auch `Secure`.
+- **Sitzung:** Mit „Angemeldet bleiben“ hält sie 30 Tage, auch über Neustarts und Updates (gespeichert im Datenvolume,
+  nur ein Hash des Cookies). Ohne endet sie mit dem Browser, nach 12 Stunden ohne Nutzung oder spätestens nach 7 Tagen,
+  und ein Neustart meldet ab. Das Cookie ist `HttpOnly` und `SameSite=Strict`, hinter einem HTTPS-Proxy
+  (`X-Forwarded-Proto: https`) auch `Secure`.
+- **Passkeys:** liegen im Datenvolume (`ui-passkeys.json`, nur öffentliche Schlüssel). Anlegen und Entfernen brauchen
+  das Passwort aus den letzten 15 Minuten; wer sich mit einem Passkey angemeldet hat, wird danach gefragt. Fehlversuche
+  mit Passkeys zählen zur Sperre nach fünf Fehlversuchen.
 - **Schutz:** Formulare und alle ändernden API-Aufrufe brauchen das CSRF-Token der Sitzung. Der Browser bekommt nie
   das API-Token; die Seiten lesen die API mit der Sitzung.
 - **Netz:** Die Oberfläche ist für das LAN gedacht. Von außen nur über einen Reverse-Proxy mit HTTPS erreichbar machen.
@@ -251,6 +268,7 @@ zusätzlich per Skript nutzt, setzt `PK95TIME_TOKEN` wie oben.
 | `PK95_UI_PASSWORD` | – | Passwort der eigenen Oberfläche; gesetzt: Oberfläche an |
 | `PK95_UI_PASSWORD_HASH` | – | dasselbe als bcrypt-Hash (`$2a$`, `$2b$`, `$2y$`); geht `PK95_UI_PASSWORD` vor |
 | `PK95_UI_USER` | `admin` | Benutzername der Oberfläche |
+| `PK95_UI_URL` | – | Adresse der Oberfläche mit HTTPS (`https://time.example.com`); gesetzt: Passkeys an |
 | `TZ` | `UTC` | Zeitzone der Zeiten in der Oberfläche |
 
 Unter PK95 Core setzt Core zusätzlich `PK95_CORE_MODE`, `PK95_CORE_URL` und `PK95_CORE_TOKEN`; dann gilt
