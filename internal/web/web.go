@@ -14,13 +14,13 @@ import (
 	"html/template"
 	"io/fs"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -33,6 +33,8 @@ type Config struct {
 	User         string // default admin
 	Password     string // PK95_UI_PASSWORD
 	PasswordHash string // PK95_UI_PASSWORD_HASH (bcrypt), wins over Password
+	URL          string // PK95_UI_URL, the interface's HTTPS address; without it no passkeys
+	DataDir      string // where the passkeys are kept
 	API          http.Handler
 	Sessions     *Sessions
 	Now          func() time.Time
@@ -47,6 +49,9 @@ type Handler struct {
 	assets   http.Handler
 	static   http.Handler
 	pageList map[string]pageFunc
+
+	wa   *webauthn.WebAuthn // nil: passkeys are off
+	keys *passkeyStore
 }
 
 type navItem struct{ Key, Path, Label, Icon string }
@@ -108,6 +113,12 @@ func New(c Config) (*Handler, error) {
 		}
 		h.pages[n.Key] = t
 	}
+	if h.pages["account"], err = template.Must(base.Clone()).ParseFS(files, "templates/account.html"); err != nil {
+		return nil, err
+	}
+	if err := h.setupPasskeys(); err != nil {
+		return nil, err
+	}
 	if h.login, err = template.New("").Funcs(funcs).ParseFS(files, "templates/login.html"); err != nil {
 		return nil, err
 	}
@@ -141,9 +152,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		h.renderLogin(w, r, http.StatusOK, "", "")
+		h.renderLogin(w, r, http.StatusOK, "", "", false)
+	case p == "/login/passkey/options" && r.Method == http.MethodGet:
+		h.passkeyLoginOptions(w, r)
+	case p == "/login/passkey" && r.Method == http.MethodPost:
+		h.passkeyLogin(w, r)
 	case p == "/logout" && r.Method == http.MethodPost:
 		h.handleLogout(w, r)
+	case p == "/account" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		h.servePage(w, r, func(*http.Request) (string, string, any) { return "account", "Passkeys", nil })
+	case strings.HasPrefix(p, "/account/"):
+		h.account(w, r)
 	case h.pageList[p] != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		h.servePage(w, r, h.pageList[p])
 	default:
@@ -164,15 +183,16 @@ func pageHeaders(w http.ResponseWriter) {
 
 type loginView struct {
 	Version, CSRF, Username, Error string
+	Remember                       bool
 }
 
 // renderLogin shows the login form; its CSRF token is the login cookie (double submit).
-func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, code int, username, msg string) {
+func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, code int, username, msg string, remember bool) {
 	token := randomToken()
 	setCookie(w, r, loginCookie, token, 3600)
 	var buf bytes.Buffer
 	if err := h.login.ExecuteTemplate(&buf, "login", loginView{Version: h.c.Version, CSRF: token,
-		Username: username, Error: msg}); err != nil {
+		Username: username, Error: msg, Remember: remember}); err != nil {
 		slog.Error("web: login page", "error", err)
 		http.Error(w, "Interner Fehler.", http.StatusInternalServerError)
 		return
@@ -185,34 +205,30 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, code int, 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
-		h.renderLogin(w, r, http.StatusBadRequest, "", "Die Anmeldung kann nicht gelesen werden.")
+		h.renderLogin(w, r, http.StatusBadRequest, "", "Die Anmeldung kann nicht gelesen werden.", false)
 		return
 	}
 	username := strings.TrimSpace(r.PostForm.Get("username"))
+	remember := r.PostForm.Get("remember") == "1"
 	c, err := r.Cookie(loginCookie)
 	if err != nil || !equal(r.PostForm.Get("csrf_token"), c.Value) {
-		h.renderLogin(w, r, http.StatusForbidden, username, "Das Formular war abgelaufen. Bitte erneut anmelden.")
+		h.renderLogin(w, r, http.StatusForbidden, username, "Das Formular war abgelaufen. Bitte erneut anmelden.", remember)
 		return
 	}
 	addr := clientAddr(r)
 	if wait := h.c.Sessions.locked(addr); wait > 0 {
-		minutes := int(math.Ceil(wait.Minutes()))
-		msg := fmt.Sprintf("Zu viele Fehlversuche. Bitte in %d Minuten erneut versuchen.", minutes)
-		if minutes == 1 {
-			msg = "Zu viele Fehlversuche. Bitte in einer Minute erneut versuchen."
-		}
-		h.renderLogin(w, r, http.StatusTooManyRequests, username, msg)
+		h.renderLogin(w, r, http.StatusTooManyRequests, username, lockedMessage(wait), remember)
 		return
 	}
 	if !h.checkCredentials(username, r.PostForm.Get("password")) {
 		h.c.Sessions.failed(addr)
 		slog.Warn("web: failed login", "addr", addr)
-		h.renderLogin(w, r, http.StatusUnauthorized, username, "Benutzername oder Passwort ist falsch.")
+		h.renderLogin(w, r, http.StatusUnauthorized, username, "Benutzername oder Passwort ist falsch.", remember)
 		return
 	}
 	h.c.Sessions.succeeded(addr)
-	token, _ := h.c.Sessions.create(h.c.User)
-	setCookie(w, r, sessionCookie, token, int(sessionMax/time.Second))
+	token, ss := h.c.Sessions.create(h.c.User, remember, true)
+	setCookie(w, r, sessionCookie, token, ss.cookieAge())
 	setCookie(w, r, loginCookie, "", -1)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -220,13 +236,16 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 // checkCredentials compares name and password in constant time; both are always checked.
 func (h *Handler) checkCredentials(user, password string) bool {
 	userOK := equal(user, h.c.User)
-	var passOK bool
-	if h.hash != nil {
-		passOK = bcrypt.CompareHashAndPassword(h.hash, []byte(password)) == nil
-	} else {
-		passOK = equal(password, h.c.Password)
-	}
+	passOK := h.checkPassword(password)
 	return userOK && passOK
+}
+
+// checkPassword: bcrypt or a constant-time comparison.
+func (h *Handler) checkPassword(password string) bool {
+	if h.hash != nil {
+		return bcrypt.CompareHashAndPassword(h.hash, []byte(password)) == nil
+	}
+	return equal(password, h.c.Password)
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {

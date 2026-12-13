@@ -26,7 +26,7 @@ import (
 )
 
 // version is set at build time (-ldflags "-X main.version=1.2.3").
-var version = "1.1.1"
+var version = "1.2.0"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -124,9 +124,14 @@ func run() error {
 	if env.UIEnabled() {
 		// the own web interface (README „Eigenständig mit Oberfläche“): the API also takes its session
 		sessions := web.NewSessions(nil)
+		// sessions with „Angemeldet bleiben“ outlast a restart
+		if err := sessions.Persist(filepath.Join(env.DataDir, "ui-sessions.json")); err != nil {
+			slog.Warn("web: remembered sessions not loaded", "error", err)
+		}
 		deps.Session = sessions
 		ui, err := web.New(web.Config{Version: version, User: env.UIUser, Password: env.UIPassword,
-			PasswordHash: env.UIPasswordHash, API: api.New(deps), Sessions: sessions})
+			PasswordHash: env.UIPasswordHash, URL: env.UIURL, DataDir: env.DataDir,
+			API: api.New(deps), Sessions: sessions})
 		if err != nil {
 			return err
 		}

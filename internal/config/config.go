@@ -27,6 +27,7 @@ type Env struct {
 	UIUser         string // PK95_UI_USER, default admin
 	UIPassword     string // PK95_UI_PASSWORD
 	UIPasswordHash string // PK95_UI_PASSWORD_HASH (bcrypt), wins over UIPassword
+	UIURL          string // PK95_UI_URL, the interface's HTTPS address (passkeys)
 }
 
 // UIEnabled reports whether the web interface runs: only with a password.
@@ -49,6 +50,7 @@ func FromEnv() Env {
 		UIUser:         strings.TrimSpace(getenv("PK95_UI_USER", "admin")),
 		UIPassword:     os.Getenv("PK95_UI_PASSWORD"),
 		UIPasswordHash: strings.TrimSpace(os.Getenv("PK95_UI_PASSWORD_HASH")),
+		UIURL:          strings.TrimSpace(os.Getenv("PK95_UI_URL")),
 	}
 }
 

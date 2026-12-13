@@ -5,40 +5,67 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 const (
 	sessionCookie = "pk95time_session"
 	loginCookie   = "pk95time_login" // CSRF token of the login form (double submit)
 
-	sessionIdle = 12 * time.Hour     // signed out after this long without a request
-	sessionMax  = 7 * 24 * time.Hour // signed out after this long in any case
-	maxSessions = 200                // the oldest goes first
+	sessionIdle = 12 * time.Hour      // signed out after this long without a request
+	sessionMax  = 7 * 24 * time.Hour  // signed out after this long in any case
+	rememberFor = 30 * 24 * time.Hour // "Angemeldet bleiben": this long, also across restarts
+	maxSessions = 200                 // the oldest goes first
+
+	confirmFor   = 15 * time.Minute // adding or removing a passkey needs the password this recently
+	challengeFor = 5 * time.Minute  // a passkey challenge is good for one try within this time
+	maxPending   = 1000             // login challenges waiting for an answer, the oldest goes first
 
 	loginWindow   = 15 * time.Minute // failed logins counted per address in this window
 	loginFailures = 5                // then the address waits until the window has passed
 )
 
 type session struct {
-	user    string
-	csrf    string
-	created time.Time
-	seen    time.Time
+	user      string
+	csrf      string
+	created   time.Time
+	seen      time.Time
+	remember  bool      // "Angemeldet bleiben": 30 days, saved in the data volume
+	confirmed time.Time // last password entry (login or /account/confirm); a passkey login does not count
+
+	register *challenge // passkey registration in progress
 }
 
-// Sessions holds the signed-in sessions in memory (a restart signs everybody out) and the
-// failed logins per client address.
+// challenge is a WebAuthn ceremony waiting for its answer; it is used at most once.
+type challenge struct {
+	data    webauthn.SessionData
+	expires time.Time
+}
+
+// Sessions holds the signed-in sessions in memory, the failed logins per client address and the
+// passkey login challenges. Sessions with "Angemeldet bleiben" are also saved to a file (Persist),
+// all others end with a restart.
 type Sessions struct {
 	now func() time.Time
 
 	mu       sync.Mutex
 	sessions map[[32]byte]*session // by SHA-256 of the cookie value
 	failures map[string][]time.Time
+	pending  map[[32]byte]*challenge // passkey logins, by SHA-256 of their cookie value
+	file     string                  // remembered sessions, "" = memory only
 }
 
 // NewSessions returns an empty store; now defaults to time.Now.
@@ -46,7 +73,89 @@ func NewSessions(now func() time.Time) *Sessions {
 	if now == nil {
 		now = time.Now
 	}
-	return &Sessions{now: now, sessions: map[[32]byte]*session{}, failures: map[string][]time.Time{}}
+	return &Sessions{now: now, sessions: map[[32]byte]*session{}, failures: map[string][]time.Time{},
+		pending: map[[32]byte]*challenge{}}
+}
+
+// savedSession is a remembered session on disk: the hash of the cookie, never the cookie itself.
+type savedSession struct {
+	Key     string    `json:"key"`
+	User    string    `json:"user"`
+	CSRF    string    `json:"csrf"`
+	Created time.Time `json:"created"`
+}
+
+// Persist loads the remembered sessions from path (a missing file is no error) and keeps the
+// file current from now on.
+func (s *Sessions) Persist(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.file = path
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var saved []savedSession
+	if err := json.Unmarshal(b, &saved); err != nil {
+		return err
+	}
+	now := s.now()
+	for _, v := range saved {
+		raw, err := hex.DecodeString(v.Key)
+		if err != nil || len(raw) != 32 || v.CSRF == "" {
+			continue
+		}
+		ss := &session{user: v.User, csrf: v.CSRF, created: v.Created, seen: now, remember: true}
+		if !expired(ss, now) {
+			s.sessions[[32]byte(raw)] = ss
+		}
+	}
+	return nil
+}
+
+// saveLocked writes the remembered sessions (0600, replaced atomically).
+func (s *Sessions) saveLocked() {
+	if s.file == "" {
+		return
+	}
+	saved := []savedSession{}
+	for k, v := range s.sessions {
+		if v.remember {
+			saved = append(saved, savedSession{Key: hex.EncodeToString(k[:]), User: v.user, CSRF: v.csrf, Created: v.created})
+		}
+	}
+	b, _ := json.Marshal(saved)
+	if err := writeFile(s.file, b); err != nil {
+		slog.Error("web: saving the sessions", "error", err)
+	}
+}
+
+// writeFile replaces path with data, readable only by this process's user.
+func writeFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func randomToken() string {
@@ -61,8 +170,8 @@ func equal(a, b string) bool {
 	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1 && a != ""
 }
 
-// create starts a session and returns the cookie value.
-func (s *Sessions) create(user string) (string, *session) {
+// create starts a session and returns the cookie value. confirmed: signed in with the password.
+func (s *Sessions) create(user string, remember, confirmed bool) (string, *session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -78,20 +187,41 @@ func (s *Sessions) create(user string) (string, *session) {
 		delete(s.sessions, oldest)
 	}
 	token := randomToken()
-	ss := &session{user: user, csrf: randomToken(), created: now, seen: now}
+	ss := &session{user: user, csrf: randomToken(), created: now, seen: now, remember: remember}
+	if confirmed {
+		ss.confirmed = now
+	}
 	s.sessions[sha256.Sum256([]byte(token))] = ss
+	s.saveLocked()
 	return token, ss
 }
 
+// cookieAge is the session cookie's Max-Age: 30 days with "Angemeldet bleiben", otherwise none
+// (the cookie ends with the browser).
+func (ss *session) cookieAge() int {
+	if ss.remember {
+		return int(rememberFor / time.Second)
+	}
+	return 0
+}
+
 func (s *Sessions) pruneLocked(now time.Time) {
+	removed := false
 	for k, v := range s.sessions {
 		if expired(v, now) {
 			delete(s.sessions, k)
+			removed = removed || v.remember
 		}
+	}
+	if removed {
+		s.saveLocked()
 	}
 }
 
 func expired(ss *session, now time.Time) bool {
+	if ss.remember {
+		return now.Sub(ss.created) > rememberFor
+	}
 	return now.Sub(ss.seen) > sessionIdle || now.Sub(ss.created) > sessionMax
 }
 
@@ -115,14 +245,102 @@ func (s *Sessions) lookup(r *http.Request) *session {
 	}
 	ss.seen = now
 	cp := *ss
+	cp.register = nil
 	return &cp
+}
+
+// update changes the request's session in place; false without a valid session.
+func (s *Sessions) update(r *http.Request, f func(ss *session, now time.Time)) bool {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss := s.sessions[sha256.Sum256([]byte(c.Value))]
+	now := s.now()
+	if ss == nil || expired(ss, now) {
+		return false
+	}
+	f(ss, now)
+	return true
+}
+
+// confirm notes that the session's user just entered the password.
+func (s *Sessions) confirm(r *http.Request) {
+	s.update(r, func(ss *session, now time.Time) { ss.confirmed = now })
+}
+
+// setRegistration keeps the challenge of a passkey registration in the session.
+func (s *Sessions) setRegistration(r *http.Request, data webauthn.SessionData) {
+	s.update(r, func(ss *session, now time.Time) { ss.register = &challenge{data: data, expires: now.Add(challengeFor)} })
+}
+
+// takeRegistration returns the session's registration challenge once; nil if none or expired.
+func (s *Sessions) takeRegistration(r *http.Request) *webauthn.SessionData {
+	var data *webauthn.SessionData
+	s.update(r, func(ss *session, now time.Time) {
+		if ss.register != nil && now.Before(ss.register.expires) {
+			data = &ss.register.data
+		}
+		ss.register = nil
+	})
+	return data
+}
+
+// putLogin keeps a passkey login challenge and returns the value of its cookie.
+func (s *Sessions) putLogin(data webauthn.SessionData) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for k, v := range s.pending {
+		if !now.Before(v.expires) {
+			delete(s.pending, k)
+		}
+	}
+	for len(s.pending) >= maxPending {
+		var oldest [32]byte
+		var first time.Time
+		for k, v := range s.pending {
+			if first.IsZero() || v.expires.Before(first) {
+				oldest, first = k, v.expires
+			}
+		}
+		delete(s.pending, oldest)
+	}
+	token := randomToken()
+	s.pending[sha256.Sum256([]byte(token))] = &challenge{data: data, expires: now.Add(challengeFor)}
+	return token
+}
+
+// takeLogin returns the request's passkey login challenge once; nil if none or expired.
+func (s *Sessions) takeLogin(r *http.Request) *webauthn.SessionData {
+	c, err := r.Cookie(passkeyCookie)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	key := sha256.Sum256([]byte(c.Value))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch := s.pending[key]
+	delete(s.pending, key)
+	if ch == nil || !s.now().Before(ch.expires) {
+		return nil
+	}
+	return &ch.data
 }
 
 // end removes the request's session.
 func (s *Sessions) end(r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		s.mu.Lock()
-		delete(s.sessions, sha256.Sum256([]byte(c.Value)))
+		key := sha256.Sum256([]byte(c.Value))
+		if ss := s.sessions[key]; ss != nil {
+			delete(s.sessions, key)
+			if ss.remember {
+				s.saveLocked()
+			}
+		}
 		s.mu.Unlock()
 	}
 }

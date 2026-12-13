@@ -40,7 +40,9 @@ interface's session cookie `pk95time_session` (from `POST /login`). With a sessi
 every other method needs the session's CSRF token in `X-CSRF-Token`, else `403 {"error": "Die Sitzung ist abgelaufen
 oder das Formular veraltet. Bitte die Seite neu laden."}`. A bearer token always works as before; `/core/*` takes
 only the bearer token. The interface itself answers `/`, `/sources`, `/clients`, `/client-setup`, `/settings`,
-`/login`, `/logout`, `/ui/*` and `/static/*`; without a password these paths behave as before (404).
+`/account`, `/login`, `/logout`, `/login/passkey*`, `/account/*`, `/ui/*` and `/static/*`; without a password these
+paths behave as before (404). Passkeys (`/login/passkey*`, `/account/passkeys*`) follow ui-kit/README.md → "Passkeys"
+of PK95 Core 1.38.0 and answer `404 {"error": …}` without a usable `PK95_UI_URL`.
 
 ## Core protocol routes
 

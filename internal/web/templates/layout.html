@@ -74,6 +74,14 @@
                         <p class="truncate text-sm text-gray-900 dark:text-gray-100">Angemeldet als</p>
                         <p class="mt-0.5 truncate font-mono text-xs text-gray-500 dark:text-gray-400">{{.User}}</p>
                     </div>
+                    <ul class="py-1">
+                        <li>
+                            <a class="flex items-center gap-2.5 px-4 py-2 text-sm text-gray-700 transition-colors hover:bg-chathams-blue-50 hover:text-cerulean-700 dark:text-gray-300 dark:hover:bg-gray-700" href="/account">
+                                {{icon "key" "h-4 w-4 shrink-0 text-gray-400" ""}}
+                                Passkeys
+                            </a>
+                        </li>
+                    </ul>
                     <div class="border-t border-chathams-blue-100 py-1 dark:border-gray-700">
                         <form method="POST" action="/logout">
                             <input type="hidden" name="csrf_token" value="{{.CSRF}}">
