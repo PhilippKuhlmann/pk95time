@@ -1,4 +1,5 @@
-{{/* The login page: ui-kit templates/login.html of PK95 Core 1.35.0. */}}
+{{/* The login page: ui-kit templates/login.html of PK95 Core 1.35.0, the demo
+   hint (PK95:DEMO) of 1.39.0. */}}
 {{define "login"}}<!DOCTYPE html>
 <html lang="de">
 
@@ -57,6 +58,12 @@
 
                     <form method="POST" action="/login">
                         <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+
+                        {{- if .Demo}}
+                        <p class="mb-5 rounded-md bg-cerulean-50 px-3 py-2 text-sm text-cerulean-800 dark:bg-cerulean-950 dark:text-cerulean-200" data-demo-login>
+                            Demo-Modus: Benutzer <strong>demo</strong>, Passwort <strong>pk95-demo-2026</strong>
+                        </p>
+                        {{- end}}
 
                         {{- if .Error}}
                         <p role="alert" aria-live="polite" data-login-error

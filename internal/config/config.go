@@ -28,10 +28,14 @@ type Env struct {
 	UIPassword     string // PK95_UI_PASSWORD
 	UIPasswordHash string // PK95_UI_PASSWORD_HASH (bcrypt), wins over UIPassword
 	UIURL          string // PK95_UI_URL, the interface's HTTPS address (passkeys)
+
+	// Demo (PK95_DEMO=1, internal/demo): every backend is a fake, the data live in a temporary
+	// directory. Ignored in Core mode.
+	Demo bool
 }
 
-// UIEnabled reports whether the web interface runs: only with a password.
-func (e Env) UIEnabled() bool { return e.UIPassword != "" || e.UIPasswordHash != "" }
+// UIEnabled reports whether the web interface runs: with a password or in the demo.
+func (e Env) UIEnabled() bool { return e.Demo || e.UIPassword != "" || e.UIPasswordHash != "" }
 
 // FromEnv reads the environment.
 func FromEnv() Env {
@@ -51,7 +55,17 @@ func FromEnv() Env {
 		UIPassword:     os.Getenv("PK95_UI_PASSWORD"),
 		UIPasswordHash: strings.TrimSpace(os.Getenv("PK95_UI_PASSWORD_HASH")),
 		UIURL:          strings.TrimSpace(os.Getenv("PK95_UI_URL")),
+		Demo:           Flag(os.Getenv("PK95_DEMO")) && os.Getenv("PK95_CORE_MODE") != "1",
 	}
+}
+
+// Flag reads a switch: 1, true, yes or on.
+func Flag(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func getenv(k, def string) string {

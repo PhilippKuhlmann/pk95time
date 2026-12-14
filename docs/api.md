@@ -44,6 +44,11 @@ only the bearer token. The interface itself answers `/`, `/sources`, `/clients`,
 paths behave as before (404). Passkeys (`/login/passkey*`, `/account/passkeys*`) follow ui-kit/README.md → "Passkeys"
 of PK95 Core 1.38.0 and answer `404 {"error": …}` without a usable `PK95_UI_URL`.
 
+**Demo** (`PK95_DEMO=1`, ignored in Core mode; ui-kit/README.md → "Demo mode" of PK95 Core 1.39.0): the interface
+is on with user `demo` and password `pk95-demo-2026`, the API answers from fakes (internal/demo) with the same shapes.
+`GET /account/passkeys` answers `[]`; every other `/account/*` route answers `403 {"error": "In der Demo nicht
+möglich."}`; `/login/passkey*` answer 404.
+
 ## Core protocol routes
 
 - `GET /core/health` → `200 {"ok": true, "version": "1.0.0", "state": "serving"}` as soon as the API serves requests

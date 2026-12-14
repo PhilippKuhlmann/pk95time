@@ -317,3 +317,47 @@ func TestPages(t *testing.T) {
 		}
 	}
 }
+
+// TestDemo: the PK95:DEMO blocks appear only in the demo; passkeys show none and refuse the rest.
+func TestDemo(t *testing.T) {
+	banner, hint := "data-demo-banner", "data-demo-login"
+	for _, demo := range []bool{false, true} {
+		srv := newServer(t, Config{Password: password, Demo: demo, URL: "https://zeit.example.com", DataDir: t.TempDir()})
+		c := browser(t)
+		_, page, _ := fetch(t, c, "GET", srv.URL+"/login", nil, nil)
+		if strings.Contains(page, hint) != demo || strings.Contains(page, "pk95-demo-2026") != demo {
+			t.Fatalf("demo %v: login hint wrong:\n%.3000s", demo, page)
+		}
+		if code, _ := login(t, c, srv.URL, "admin", password); code != http.StatusSeeOther {
+			t.Fatalf("login: %d", code)
+		}
+		for _, p := range []string{"/", "/sources", "/clients", "/client-setup", "/settings", "/account"} {
+			_, page, _ := fetch(t, c, "GET", srv.URL+p, nil, nil)
+			if strings.Contains(page, banner) != demo || strings.Contains(page, "data-demo>") != demo {
+				t.Fatalf("demo %v: %s: banner wrong", demo, p)
+			}
+		}
+		if !demo {
+			continue
+		}
+		_, page, _ = fetch(t, c, "GET", srv.URL+"/", nil, nil)
+		h := map[string]string{"X-CSRF-Token": match(t, csrfMeta, page), "Content-Type": "application/json"}
+		if code, body, _ := fetch(t, c, "GET", srv.URL+"/account/passkeys", nil, nil); code != http.StatusOK || strings.TrimSpace(body) != "[]" {
+			t.Fatalf("passkey list: %d %s", code, body)
+		}
+		for _, r := range []struct{ method, path, body string }{
+			{"GET", "/account/passkeys/options", ""},
+			{"POST", "/account/confirm", `{"password":"` + password + `"}`},
+			{"POST", "/account/passkeys", `{"name":"x"}`},
+			{"DELETE", "/account/passkeys/abc", ""},
+		} {
+			code, body, _ := fetch(t, c, r.method, srv.URL+r.path, strings.NewReader(r.body), h)
+			if code != http.StatusForbidden || strings.TrimSpace(body) != `{"error":"In der Demo nicht möglich."}` {
+				t.Errorf("%s %s: %d %s", r.method, r.path, code, body)
+			}
+		}
+		if code, _, _ := fetch(t, c, "GET", srv.URL+"/login/passkey/options", nil, nil); code != http.StatusNotFound {
+			t.Errorf("passkey login in the demo: %d", code)
+		}
+	}
+}

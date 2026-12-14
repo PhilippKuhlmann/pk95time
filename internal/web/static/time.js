@@ -4,6 +4,29 @@
 (() => {
     'use strict';
 
+    // ------------------------------------------------------------------ demo (PK95_DEMO=1)
+
+    // What the demo refuses (403 "In der Demo nicht möglich.") becomes a toast. The API pages
+    // show the message through fail(); the kit's passkey form (pk95.js) would read a 403 as an
+    // expired session, so for /account/* the request ends like a cancelled passkey prompt,
+    // which the form passes over silently.
+    const DEMO_LOCKED = 'In der Demo nicht möglich.';
+    if (document.body?.hasAttribute('data-demo')) {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const res = await fetch(input, init);
+            const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+            if (res.status === 403 && url.origin === location.origin && url.pathname.startsWith('/account/')) {
+                const data = await res.clone().json().catch(() => null);
+                if (data?.error === DEMO_LOCKED) {
+                    window.pk95?.notice('error', DEMO_LOCKED);
+                    throw new DOMException(DEMO_LOCKED, 'AbortError');
+                }
+            }
+            return res;
+        };
+    }
+
     // ------------------------------------------------------------------ formatting (format.go)
 
     const number = (v, dec) => Math.abs(v).toLocaleString('de-DE', { minimumFractionDigits: dec, maximumFractionDigits: dec });

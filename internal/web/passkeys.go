@@ -47,6 +47,7 @@ const (
 	msgRegInvalid    = "Der Passkey ließ sich nicht anlegen. Bitte versuche es noch einmal."
 	msgDuplicate     = "Auf diesem Gerät gibt es schon einen Passkey für dein Konto."
 	msgSession       = "Die Sitzung ist abgelaufen. Bitte lade die Seite neu."
+	msgDemo          = "In der Demo nicht möglich."
 )
 
 // relyingParty derives the relying party from PK95_UI_URL: https with a host name, or http on
@@ -227,7 +228,7 @@ func (h *Handler) passkeyUser() passkeyUser {
 // setupPasskeys turns passkeys on when PK95_UI_URL is usable; otherwise every passkey path
 // answers 404.
 func (h *Handler) setupPasskeys() error {
-	if strings.TrimSpace(h.c.URL) == "" {
+	if h.c.Demo || strings.TrimSpace(h.c.URL) == "" {
 		return nil
 	}
 	id, origin, err := relyingParty(h.c.URL)
@@ -416,6 +417,15 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, m := r.URL.Path, r.Method
+	if h.c.Demo {
+		// no passkeys in the demo: the list is empty, everything else is refused
+		if p == "/account/passkeys" && m == http.MethodGet {
+			writeJSON(w, http.StatusOK, []passkeyEntry{})
+			return
+		}
+		jsonError(w, http.StatusForbidden, msgDemo)
+		return
+	}
 	if p == "/account/confirm" {
 		if m != http.MethodPost {
 			jsonError(w, http.StatusMethodNotAllowed, "Methode nicht erlaubt.")

@@ -533,3 +533,60 @@ func Round3(v float64) float64 { return math.Round(v*1000) / 1000 }
 func ContainsFold(s, sub string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 }
+
+// ---------------------------------------------------------------- bulk import (demo history)
+
+// HitBucket is the request count of one address in one bucket of client_hits (5 minutes) or
+// client_hits_hourly.
+type HitBucket struct {
+	Bucket   int64 // ms, aligned to the table's step
+	Address  string
+	Requests int64
+	Dropped  int64
+	Hourly   bool
+}
+
+// ClientRecord is one row of the clients table.
+type ClientRecord struct {
+	Address       string
+	Family        string
+	RequestsTotal int64
+	DroppedTotal  int64
+	IntervalLog   int
+	FirstSeenAt   int64
+	LastSeenAt    int64
+}
+
+// Import writes a history in one transaction (the demo's sample data); existing rows with the
+// same key are replaced.
+func (s *Store) Import(samples []Sample, hits []HitBucket, clients []ClientRecord) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, x := range samples {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO samples(at, offset_ms, rms_offset_ms, frequency_ppm, stratum, state_rank)
+			VALUES(?,?,?,?,?,?)`, x.At, x.OffsetMS, x.RMSOffsetMS, x.FrequencyPPM, x.Stratum, x.StateRank); err != nil {
+			return err
+		}
+	}
+	for _, h := range hits {
+		table := "client_hits"
+		if h.Hourly {
+			table = "client_hits_hourly"
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO `+table+`(bucket, address, requests, dropped) VALUES(?,?,?,?)`,
+			h.Bucket, h.Address, h.Requests, h.Dropped); err != nil {
+			return err
+		}
+	}
+	for _, c := range clients {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO clients(address, family, requests_total, dropped_total, interval_log,
+			first_seen_at, last_seen_at) VALUES(?,?,?,?,?,?,?)`, c.Address, c.Family, c.RequestsTotal, c.DroppedTotal,
+			c.IntervalLog, c.FirstSeenAt, c.LastSeenAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
