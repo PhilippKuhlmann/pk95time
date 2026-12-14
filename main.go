@@ -18,6 +18,7 @@ import (
 	"pk95time/internal/api"
 	"pk95time/internal/chrony"
 	"pk95time/internal/config"
+	"pk95time/internal/demo"
 	"pk95time/internal/events"
 	"pk95time/internal/monitor"
 	"pk95time/internal/netcfg"
@@ -26,7 +27,7 @@ import (
 )
 
 // version is set at build time (-ldflags "-X main.version=1.2.3").
-var version = "1.2.1"
+var version = "1.3.0"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -55,6 +56,18 @@ func chronyUser() (string, func(string) error) {
 
 func run() error {
 	env := config.FromEnv()
+	start := time.Now()
+	if env.Demo {
+		// Demo (internal/demo): fresh sample data in a temporary directory, never the data volume.
+		dir, err := os.MkdirTemp("", "pk95time-demo-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		env.DataDir, env.RunDir = filepath.Join(dir, "data"), filepath.Join(dir, "run")
+		env.UIUser, env.UIPassword, env.UIPasswordHash, env.UIURL = demo.User, demo.Password, "", ""
+		slog.Info("demo mode: sample data in a temporary directory, nothing leaves the app", "dir", dir)
+	}
 	if err := os.MkdirAll(env.DataDir, 0o711); err != nil {
 		return err
 	}
@@ -70,6 +83,11 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	if env.Demo {
+		if err := demo.Seed(st, start); err != nil {
+			return err
+		}
+	}
 
 	token := env.Token
 	if env.CoreMode {
@@ -90,33 +108,47 @@ func run() error {
 	}
 
 	paths := chrony.NewPaths(env.DataDir, env.RunDir)
-	chronyUserName, chown := chronyUser()
-	leap := ""
-	if _, err := os.Stat(chrony.LeapSecList); err == nil {
-		leap = chrony.LeapSecList
-	}
-	cc := chrony.Client{R: chrony.Chronyc{Bin: env.Chronyc, Socket: paths.Socket()}}
-	mon, err := monitor.New(monitor.Options{
-		Store: st, Net: netcfg.NewSystem(), Chrony: cc, Paths: paths, Events: emitter,
-		DefaultIP: env.DefaultIP, LeapList: leap, Chown: chown,
-	})
-	if err != nil {
-		return err
-	}
-	sup := &chrony.Supervisor{Bin: env.Chronyd, User: chronyUserName, Conf: paths.Conf,
-		Prepare: mon.Prepare, Args: mon.ChronydArgs, OnExit: mon.OnExit}
-	mon.SetProc(sup)
-
 	// The run directory holds chronyd's command socket and must not be more open than 0770;
 	// tmp below it holds the probes' directories, which chronyd enters as its own user.
 	if err := os.MkdirAll(env.RunDir, 0o750); err != nil {
 		return err
 	}
-	tmp := filepath.Join(env.RunDir, "tmp")
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
-		return err
+	var mon *monitor.Monitor
+	var prober api.Prober
+	if env.Demo {
+		// every backend a fake: no chronyd or chronyc, no ip/arping, no DNS, no source test
+		mon, err = monitor.New(monitor.Options{
+			Store: st, Net: demo.NewNet(), Chrony: chrony.Client{R: &demo.Chronyc{Store: st, Start: start}},
+			Paths: paths, Events: emitter, Resolve: demo.Resolve,
+		})
+		if err != nil {
+			return err
+		}
+		mon.SetProc(&demo.Proc{Began: start, Prepare: mon.Prepare})
+		prober = demo.Prober{}
+	} else {
+		chronyUserName, chown := chronyUser()
+		leap := ""
+		if _, err := os.Stat(chrony.LeapSecList); err == nil {
+			leap = chrony.LeapSecList
+		}
+		cc := chrony.Client{R: chrony.Chronyc{Bin: env.Chronyc, Socket: paths.Socket()}}
+		mon, err = monitor.New(monitor.Options{
+			Store: st, Net: netcfg.NewSystem(), Chrony: cc, Paths: paths, Events: emitter,
+			DefaultIP: env.DefaultIP, LeapList: leap, Chown: chown,
+		})
+		if err != nil {
+			return err
+		}
+		sup := &chrony.Supervisor{Bin: env.Chronyd, User: chronyUserName, Conf: paths.Conf,
+			Prepare: mon.Prepare, Args: mon.ChronydArgs, OnExit: mon.OnExit}
+		mon.SetProc(sup)
+		tmp := filepath.Join(env.RunDir, "tmp")
+		if err := os.MkdirAll(tmp, 0o755); err != nil {
+			return err
+		}
+		prober = chrony.Prober{Bin: env.Chronyd, User: chronyUserName, TempDir: tmp, Chown: chown}
 	}
-	prober := chrony.Prober{Bin: env.Chronyd, User: chronyUserName, TempDir: tmp, Chown: chown}
 
 	deps := api.Deps{Version: version, CoreMode: env.CoreMode, Token: token, Store: st,
 		Monitor: mon, Prober: prober}
@@ -131,7 +163,7 @@ func run() error {
 		deps.Session = sessions
 		ui, err := web.New(web.Config{Version: version, User: env.UIUser, Password: env.UIPassword,
 			PasswordHash: env.UIPasswordHash, URL: env.UIURL, DataDir: env.DataDir,
-			API: api.New(deps), Sessions: sessions})
+			API: api.New(deps), Sessions: sessions, Demo: env.Demo})
 		if err != nil {
 			return err
 		}

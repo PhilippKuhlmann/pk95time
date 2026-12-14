@@ -38,6 +38,9 @@ type Config struct {
 	API          http.Handler
 	Sessions     *Sessions
 	Now          func() time.Time
+	// Demo (PK95_DEMO=1): the demo banner and login hint; passkeys show none and refuse
+	// adding (403 "In der Demo nicht möglich.").
+	Demo bool
 }
 
 // Handler serves the interface and passes everything else to the API.
@@ -183,7 +186,7 @@ func pageHeaders(w http.ResponseWriter) {
 
 type loginView struct {
 	Version, CSRF, Username, Error string
-	Remember                       bool
+	Remember, Demo                 bool
 }
 
 // renderLogin shows the login form; its CSRF token is the login cookie (double submit).
@@ -192,7 +195,7 @@ func (h *Handler) renderLogin(w http.ResponseWriter, r *http.Request, code int, 
 	setCookie(w, r, loginCookie, token, 3600)
 	var buf bytes.Buffer
 	if err := h.login.ExecuteTemplate(&buf, "login", loginView{Version: h.c.Version, CSRF: token,
-		Username: username, Error: msg, Remember: remember}); err != nil {
+		Username: username, Error: msg, Remember: remember, Demo: h.c.Demo}); err != nil {
 		slog.Error("web: login page", "error", err)
 		http.Error(w, "Interner Fehler.", http.StatusInternalServerError)
 		return
@@ -273,6 +276,7 @@ type view struct {
 	Title, Active, User, Initials, CSRF, Version string
 	Nav                                          []navItem
 	Data                                         any
+	Demo                                         bool
 }
 
 type pageFunc func(r *http.Request) (key, title string, data any)
@@ -290,7 +294,8 @@ func (h *Handler) servePage(w http.ResponseWriter, r *http.Request, f pageFunc) 
 	}
 	var buf bytes.Buffer
 	err := h.pages[key].ExecuteTemplate(&buf, "layout", view{Title: title, Active: key, User: ss.user,
-		Initials: strings.ToUpper(string(initials)), CSRF: ss.csrf, Version: h.c.Version, Nav: nav, Data: data})
+		Initials: strings.ToUpper(string(initials)), CSRF: ss.csrf, Version: h.c.Version, Nav: nav, Data: data,
+		Demo: h.c.Demo})
 	if err != nil {
 		slog.Error("web: page", "page", key, "error", err)
 		http.Error(w, "Interner Fehler.", http.StatusInternalServerError)

@@ -235,6 +235,15 @@ func (m *Monitor) renamePTB() error {
 	return m.o.Store.PutJSON(keyPTBRenamed, true)
 }
 
+// Store keys the demo (internal/demo) seeds before New, so New neither seeds nor renames.
+const (
+	KeySettings   = keySettings
+	KeyServer     = keyServer
+	KeyNetwork    = keyNetwork
+	KeySeeded     = keySeeded
+	KeyPTBRenamed = keyPTBRenamed
+)
+
 // SetProc wires the supervisor (it calls back into Prepare and OnExit).
 func (m *Monitor) SetProc(p Proc) { m.proc = p }
 

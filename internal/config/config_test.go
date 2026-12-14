@@ -155,3 +155,20 @@ func TestPresets(t *testing.T) {
 		t.Fatal("network")
 	}
 }
+
+func TestFromEnvDemo(t *testing.T) {
+	t.Setenv("PK95_CORE_MODE", "")
+	t.Setenv("PK95_UI_PASSWORD", "")
+	t.Setenv("PK95_UI_PASSWORD_HASH", "")
+	for v, want := range map[string]bool{"1": true, "true": true, " YES ": true, "on": true, "": false, "0": false, "nein": false} {
+		t.Setenv("PK95_DEMO", v)
+		if e := FromEnv(); e.Demo != want || e.UIEnabled() != want {
+			t.Errorf("PK95_DEMO=%q: demo %v, interface %v", v, e.Demo, e.UIEnabled())
+		}
+	}
+	t.Setenv("PK95_DEMO", "1")
+	t.Setenv("PK95_CORE_MODE", "1")
+	if FromEnv().Demo {
+		t.Fatal("under Core PK95_DEMO has no effect")
+	}
+}

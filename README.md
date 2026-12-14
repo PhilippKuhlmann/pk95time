@@ -114,7 +114,7 @@ Voraussetzungen:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.2.1
+    image: ghcr.io/philippkuhlmann/pk95-time:1.3.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -189,7 +189,7 @@ docker run -d --name pk95-time --restart unless-stopped \
   -e PK95_UI_URL=https://time.example.com \
   -e TZ=Europe/Berlin \
   -v ./data:/var/lib/pk95time \
-  ghcr.io/philippkuhlmann/pk95-time:1.2.1
+  ghcr.io/philippkuhlmann/pk95-time:1.3.0
 ```
 
 Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
@@ -197,7 +197,7 @@ Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.2.1
+    image: ghcr.io/philippkuhlmann/pk95-time:1.3.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -254,6 +254,24 @@ Passkey-Knopf; Anmelden mit dem Passwort geht immer.
 - **Netz:** Die Oberfläche ist für das LAN gedacht. Von außen nur über einen Reverse-Proxy mit HTTPS erreichbar machen.
 - **Zeiten:** in der Zeitzone aus `TZ` (Vorgabe UTC).
 
+## Demo
+
+Zum Ausprobieren ohne Proxmox, ohne chrony und ohne Einrichtung:
+
+```bash
+docker run --rm -p 8123:8123 -e PK95_DEMO=1 ghcr.io/philippkuhlmann/pk95-time:1.3.0
+```
+
+Dann <http://localhost:8123> öffnen und mit Benutzer `demo`, Passwort `pk95-demo-2026` anmelden.
+
+- **Nichts ist echt:** Die App startet kein chronyd, richtet keine Adresse ein, fragt keinen Zeitserver und keinen
+  DNS-Server und sendet nichts nach außen. Quellen, Clients und Abweichungen sind Beispieldaten (dieselben wie in der
+  Demo von PK95 Core), die Zeiten laufen ab dem Start mit.
+- **Frisch bei jedem Start:** Die Daten liegen in einem temporären Verzeichnis, nie im Datenvolume. Änderungen sind
+  erlaubt, ein Neustart setzt alles zurück.
+- **Gesperrt:** Passkeys (die Liste bleibt leer, Anlegen lehnt die Demo ab). `PK95_UI_PASSWORD` gilt in der Demo nicht.
+- Unter PK95 Core hat `PK95_DEMO` keine Wirkung.
+
 ## Konfiguration
 
 | Variable | Vorgabe | Bedeutung |
@@ -269,6 +287,7 @@ Passkey-Knopf; Anmelden mit dem Passwort geht immer.
 | `PK95_UI_PASSWORD_HASH` | – | dasselbe als bcrypt-Hash (`$2a$`, `$2b$`, `$2y$`); geht `PK95_UI_PASSWORD` vor |
 | `PK95_UI_USER` | `admin` | Benutzername der Oberfläche |
 | `PK95_UI_URL` | – | Adresse der Oberfläche mit HTTPS (`https://time.example.com`); gesetzt: Passkeys an |
+| `PK95_DEMO` | – | `1`, `true`, `yes` oder `on`: Demo mit Beispieldaten, siehe [Demo](#demo) |
 | `TZ` | `UTC` | Zeitzone der Zeiten in der Oberfläche |
 
 Unter PK95 Core setzt Core zusätzlich `PK95_CORE_MODE`, `PK95_CORE_URL` und `PK95_CORE_TOKEN`; dann gilt
@@ -286,4 +305,5 @@ Ausgaben von `chronyc -c`. Die CI startet zusätzlich die App mit dem echten chr
 so, wie Core es startet (`scripts/smoke-container.sh`). Aufbau und Entscheidungen: [docs/design.md](docs/design.md),
 API: [docs/api.md](docs/api.md). Code und Kommentare auf Englisch, Texte für Nutzer auf Deutsch; Beispielwerte nur aus
 `example.com`, `muster.example`, `muster.internal`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` und
-`2001:db8::/32`. Ein Tag `vX.Y.Z` baut das Image und setzt `latest`.
+`2001:db8::/32`; die Demo übernimmt die Werte der Demo von PK95 Core, dazu gehört das LAN der Muster GmbH
+`192.168.10.0/24`. Ein Tag `vX.Y.Z` baut das Image und setzt `latest`.
