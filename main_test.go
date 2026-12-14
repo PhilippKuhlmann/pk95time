@@ -155,7 +155,7 @@ func TestDemo(t *testing.T) {
 
 	for path, want := range map[string]string{
 		"/": "ptbtime1.ptb.de", "/sources": "NTP-Pool Deutschland", "/clients": "srv-dc01.muster.internal",
-		"/client-setup": "zeit.muster.internal", "/settings": "192.0.2.13", "/account": "Passkeys",
+		"/client-setup": "zeit.muster.internal", "/settings": "192.168.10.13", "/account": "Passkeys",
 	} {
 		var page string
 		for i := 0; i < 100; i++ { // client names come with the first poll
@@ -196,7 +196,7 @@ func TestDemo(t *testing.T) {
 	if code, body := send("POST", "/api/sources", "application/json", `{"kind":"server","address":"zeit.example.com"}`, h); code != http.StatusCreated {
 		t.Fatalf("add a source: %d %s", code, body)
 	}
-	if _, body := get("/api/network/check?ip=192.0.2.10&mode=managed"); !strings.Contains(body, `"ok":false`) ||
+	if _, body := get("/api/network/check?ip=192.168.10.10&mode=managed"); !strings.Contains(body, `"ok":false`) ||
 		!strings.Contains(body, "bc:24:11:7e:20:0a") {
 		t.Fatalf("taken address: %s", body)
 	}

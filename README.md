@@ -305,4 +305,5 @@ Ausgaben von `chronyc -c`. Die CI startet zusätzlich die App mit dem echten chr
 so, wie Core es startet (`scripts/smoke-container.sh`). Aufbau und Entscheidungen: [docs/design.md](docs/design.md),
 API: [docs/api.md](docs/api.md). Code und Kommentare auf Englisch, Texte für Nutzer auf Deutsch; Beispielwerte nur aus
 `example.com`, `muster.example`, `muster.internal`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` und
-`2001:db8::/32`. Ein Tag `vX.Y.Z` baut das Image und setzt `latest`.
+`2001:db8::/32`; die Demo übernimmt die Werte der Demo von PK95 Core, dazu gehört das LAN der Muster GmbH
+`192.168.10.0/24`. Ein Tag `vX.Y.Z` baut das Image und setzt `latest`.

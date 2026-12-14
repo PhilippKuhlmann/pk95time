@@ -181,8 +181,8 @@ chronyc commands as CSV from the sample data and from the sources in the store, 
 off change what "chronyd" selects (without any, it serves its local clock); `demo.Proc` stands in for the supervisor
 and only lets the monitor write chrony.conf; `demo.Net` validates addresses with the real rules and knows the taken
 addresses of the demo LAN; `demo.Prober` and `demo.Resolve` replace the source test and reverse DNS; events only go to
-the log. The data are Core's `app/Demo/Apps/TimeDemo.php`, with its private LAN range moved to 192.0.2.0/24 (same
-last octets) because this repository uses documentation ranges only. `demo.Seed` writes them into a store in a fresh
+the log. The data are Core's `app/Demo/Apps/TimeDemo.php`, taken as they are (the Muster GmbH LAN 192.168.10.0/24,
+`muster.internal` and documentation ranges). `demo.Seed` writes them into a store in a fresh
 temporary directory before the monitor starts, with 12 days of samples and client counters relative to the start; the
 directory is removed at the stop, the data volume is never opened. `TestDemo` in `main_test.go` runs the real `run()`
 with trap programs on `PATH` and recording DNS and HTTP clients and fails if anything goes out or lands in the volume.

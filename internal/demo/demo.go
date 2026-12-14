@@ -4,8 +4,8 @@
 // app/Demo/Apps/TimeDemo.php, so the app looks the same standalone and in Core. The data live in
 // a temporary directory and are created anew at every start.
 //
-// Core's demo LAN is a private range; this public repository uses only documentation ranges,
-// so it is 192.0.2.0/24 here with the same last octets.
+// The values are taken from TimeDemo as they are: the LAN of the Muster GmbH (192.168.10.0/24,
+// muster.internal) and documentation ranges (ui-kit/README.md → "Demo mode" → Sample data).
 package demo
 
 import (
@@ -31,7 +31,7 @@ const (
 const Locked = "In der Demo nicht möglich."
 
 const (
-	ipv4    = "192.0.2.13"
+	ipv4    = "192.168.10.13"
 	ipv6    = "2001:db8:4711:10::123"
 	dnsName = "zeit.muster.internal"
 	iface   = "eth0"
@@ -41,15 +41,15 @@ const (
 )
 
 // the LXC's own addresses, the main one last
-var hostIPs = []string{"192.0.2.5", "2001:db8:4711:10:be24:11ff:fe4a:1c05"}
+var hostIPs = []string{"192.168.10.5", "2001:db8:4711:10:be24:11ff:fe4a:1c05"}
 
 // addresses that answer ARP / NDP in the demo LAN → MAC
 var taken = map[string]string{
-	"192.0.2.1": "b0:f2:08:4c:1a:01", "192.0.2.5": "bc:24:11:4a:1c:05", "192.0.2.10": "bc:24:11:7e:20:0a",
-	"192.0.2.12": "bc:24:11:5d:93:0c", "192.0.2.20": "00:11:32:7b:4c:20", "192.0.2.40": "00:80:77:3e:91:40",
+	"192.168.10.1": "b0:f2:08:4c:1a:01", "192.168.10.5": "bc:24:11:4a:1c:05", "192.168.10.10": "bc:24:11:7e:20:0a",
+	"192.168.10.12": "bc:24:11:5d:93:0c", "192.168.10.20": "00:11:32:7b:4c:20", "192.168.10.40": "00:80:77:3e:91:40",
 }
 
-var allow = []string{"192.0.2.0/24", "2001:db8:4711::/48", "fe80::/10"}
+var allow = []string{"192.168.10.0/24", "2001:db8:4711::/48", "fe80::/10"}
 
 // server is one time server behind a source as chronyc reports it.
 type server struct {
@@ -86,7 +86,7 @@ func sources(start time.Time) []sourceSeed {
 			{"de.pool.ntp.org", "198.51.100.140", "-", 3, 0367, 515, 4.873},
 			{"de.pool.ntp.org", "203.0.113.152", "?", 0, 0, -1, 0},
 		}},
-		{src: mk("server", "", "192.0.2.1", "FRITZ!Box (Reserve)", false, 0, false, installed-2*time.Minute),
+		{src: mk("server", "", "192.168.10.1", "FRITZ!Box (Reserve)", false, 0, false, installed-2*time.Minute),
 			updated: 9 * 24 * time.Hour},
 	}
 }
@@ -101,23 +101,23 @@ type client struct {
 
 // The clients of TimeDemo (the PCs, notebooks and servers of the AD and File demos).
 var clients = []client{
-	{"192.0.2.10", "srv-dc01.muster.internal", 6, 20 * time.Second, 12},
-	{"192.0.2.12", "srv-file01.muster.internal", 6, 45 * time.Second, 12},
-	{"192.0.2.20", "nas.muster.internal", 10, 300 * time.Second, 12},
-	{"192.0.2.101", "pc-empfang.muster.internal", 10, 600 * time.Second, 11},
-	{"192.0.2.102", "pc-buchhaltung1.muster.internal", 10, 840 * time.Second, 11},
-	{"192.0.2.103", "pc-buchhaltung2.muster.internal", 10, 1250 * time.Second, 11},
-	{"192.0.2.104", "pc-technik1.muster.internal", 10, 95 * time.Second, 10},
-	{"192.0.2.121", "nb-schmidt.muster.internal", 10, 3 * time.Hour, 10},
-	{"192.0.2.122", "nb-weber.muster.internal", 10, 2 * 24 * time.Hour, 10},
-	{"192.0.2.123", "nb-wagner.muster.internal", 10, 1900 * time.Second, 9},
-	{"192.0.2.124", "nb-hoffmann.muster.internal", 10, 75 * time.Second, 9},
-	{"192.0.2.125", "nb-koch.muster.internal", 10, 5 * 24 * time.Hour, 9},
-	{"192.0.2.126", "mac-becker.muster.internal", 11, 2400 * time.Second, 8},
-	{"192.0.2.40", "drucker-eg.muster.internal", 12, 4000 * time.Second, 12},
-	{"192.0.2.41", "drucker-og.muster.internal", 12, 9000 * time.Second, 12},
-	{"192.0.2.60", "", 8, 30 * time.Second, 6},
-	{"192.0.2.61", "", 8, 50 * time.Second, 6},
+	{"192.168.10.10", "srv-dc01.muster.internal", 6, 20 * time.Second, 12},
+	{"192.168.10.12", "srv-file01.muster.internal", 6, 45 * time.Second, 12},
+	{"192.168.10.20", "nas.muster.internal", 10, 300 * time.Second, 12},
+	{"192.168.10.101", "pc-empfang.muster.internal", 10, 600 * time.Second, 11},
+	{"192.168.10.102", "pc-buchhaltung1.muster.internal", 10, 840 * time.Second, 11},
+	{"192.168.10.103", "pc-buchhaltung2.muster.internal", 10, 1250 * time.Second, 11},
+	{"192.168.10.104", "pc-technik1.muster.internal", 10, 95 * time.Second, 10},
+	{"192.168.10.121", "nb-schmidt.muster.internal", 10, 3 * time.Hour, 10},
+	{"192.168.10.122", "nb-weber.muster.internal", 10, 2 * 24 * time.Hour, 10},
+	{"192.168.10.123", "nb-wagner.muster.internal", 10, 1900 * time.Second, 9},
+	{"192.168.10.124", "nb-hoffmann.muster.internal", 10, 75 * time.Second, 9},
+	{"192.168.10.125", "nb-koch.muster.internal", 10, 5 * 24 * time.Hour, 9},
+	{"192.168.10.126", "mac-becker.muster.internal", 11, 2400 * time.Second, 8},
+	{"192.168.10.40", "drucker-eg.muster.internal", 12, 4000 * time.Second, 12},
+	{"192.168.10.41", "drucker-og.muster.internal", 12, 9000 * time.Second, 12},
+	{"192.168.10.60", "", 8, 30 * time.Second, 6},
+	{"192.168.10.61", "", 8, 50 * time.Second, 6},
 	{"2001:db8:4711:10::51", "nextcloud.muster.internal", 7, 40 * time.Second, 7},
 	{"2001:db8:4711:10::52", "vault.muster.internal", 7, 70 * time.Second, 7},
 	{"2001:db8:4711:10:5054:ff:fe3c:a160", "", 10, 16 * 24 * time.Hour, 12},
@@ -144,7 +144,7 @@ func (c client) desktop() bool {
 }
 
 func (c client) dropShare() float64 {
-	if c.addr == "192.0.2.60" {
+	if c.addr == "192.168.10.60" {
 		return 0.02
 	}
 	return 0

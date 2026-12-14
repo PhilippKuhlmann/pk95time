@@ -369,7 +369,7 @@ func (p *Proc) MarkReady() {}
 
 // ---------------------------------------------------------------- network
 
-// Net stands in for the LXC's network: eth0 in 192.0.2.0/24 and 2001:db8:4711:10::/64, the
+// Net stands in for the LXC's network: eth0 in 192.168.10.0/24 and 2001:db8:4711:10::/64, the
 // devices of TimeDemo answer ARP. Adding an address only marks it present.
 type Net struct {
 	mu      sync.Mutex
@@ -387,7 +387,7 @@ func NewNet() *Net {
 
 func (n *Net) info() netcfg.Info {
 	i := netcfg.Info{Interface: iface, Own4: netip.MustParsePrefix(hostIPs[0] + "/24"),
-		Subnet4: netip.MustParsePrefix("192.0.2.0/24"), Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:4711:10::/64")}}
+		Subnet4: netip.MustParsePrefix("192.168.10.0/24"), Prefixes6: []netip.Prefix{netip.MustParsePrefix("2001:db8:4711:10::/64")}}
 	for _, h := range hostIPs {
 		i.HostIPs = append(i.HostIPs, netip.MustParseAddr(h))
 	}
@@ -399,7 +399,7 @@ func (n *Net) Info() (netcfg.Info, error) { return n.info(), nil }
 
 // Defaults implements monitor.Net.
 func (n *Net) Defaults(context.Context, string, []netip.Addr, bool, []netip.Addr) netcfg.Defaults {
-	return netcfg.Defaults{Interface: iface, Subnet4: "192.0.2.0/24", Prefixes6: []string{"2001:db8:4711:10::/64"},
+	return netcfg.Defaults{Interface: iface, Subnet4: "192.168.10.0/24", Prefixes6: []string{"2001:db8:4711:10::/64"},
 		HostIPs: append([]string(nil), hostIPs...), IPv4: ipv4, IPv4Source: "env"}
 }
 

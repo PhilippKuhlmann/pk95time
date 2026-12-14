@@ -30,7 +30,7 @@ func TestSeed(t *testing.T) {
 	st := seeded(t)
 	srcs, _ := st.ListSources()
 	if len(srcs) != 3 || srcs[0].Preset != "ptb" || !srcs[0].Prefer || srcs[1].Preset != "pool-de" ||
-		srcs[2].Address != "192.0.2.1" || srcs[2].Enabled {
+		srcs[2].Address != "192.168.10.1" || srcs[2].Enabled {
 		t.Fatalf("sources = %+v", srcs)
 	}
 	now := start.UnixMilli()
@@ -61,10 +61,11 @@ func TestSeed(t *testing.T) {
 	}
 }
 
-// Only documentation addresses: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32.
+// Only example addresses: the Muster GmbH LAN 192.168.10.0/24 and the documentation ranges
+// 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32.
 func TestExampleAddresses(t *testing.T) {
-	docs := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"),
-		netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+	docs := []netip.Prefix{netip.MustParsePrefix("192.168.10.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
 	check := func(s string) {
 		a, err := netip.ParseAddr(s)
 		if err != nil {
@@ -75,7 +76,7 @@ func TestExampleAddresses(t *testing.T) {
 				return
 			}
 		}
-		t.Errorf("%s is not a documentation address", s)
+		t.Errorf("%s is not an example address", s)
 	}
 	for _, s := range sources(start) {
 		check(s.src.Address)
@@ -153,14 +154,14 @@ func TestChronyc(t *testing.T) {
 		t.Fatalf("clients = %d, %v", len(cl), err)
 	}
 	for _, r := range cl {
-		if r.Address == "192.0.2.10" && (r.NTPHits < 50 || r.LastNTPAgo > 64) {
+		if r.Address == "192.168.10.10" && (r.NTPHits < 50 || r.LastNTPAgo > 64) {
 			t.Errorf("srv-dc01 (64 s): %+v", r)
 		}
-		if r.Address == "192.0.2.122" && r.NTPHits != 0 {
+		if r.Address == "192.168.10.122" && r.NTPHits != 0 {
 			t.Errorf("nb-weber is off: %+v", r)
 		}
 	}
-	if Resolve(ctx, "192.0.2.10") != "srv-dc01.muster.internal" || Resolve(ctx, "192.0.2.60") != "" {
+	if Resolve(ctx, "192.168.10.10") != "srv-dc01.muster.internal" || Resolve(ctx, "192.168.10.60") != "" {
 		t.Fatal("names")
 	}
 }
@@ -170,11 +171,11 @@ func TestNet(t *testing.T) {
 	ctx := context.Background()
 	own := []netip.Addr{netip.MustParseAddr(ipv4)}
 	for ip, want := range map[string]string{
-		"192.0.2.50":             "",
-		"192.0.2.13":             "",
-		"192.0.2.10":             "Die Adresse 192.0.2.10 ist im Netz bereits vergeben (MAC bc:24:11:7e:20:0a).",
-		"192.0.2.5":              "Die Adresse 192.0.2.5 hat das LXC schon. Dafür den Modus „vorhanden“ wählen.",
-		"198.51.100.5":           "Die Adresse liegt nicht im Netz 192.0.2.0/24.",
+		"192.168.10.50":          "",
+		"192.168.10.13":          "",
+		"192.168.10.10":          "Die Adresse 192.168.10.10 ist im Netz bereits vergeben (MAC bc:24:11:7e:20:0a).",
+		"192.168.10.5":           "Die Adresse 192.168.10.5 hat das LXC schon. Dafür den Modus „vorhanden“ wählen.",
+		"198.51.100.5":           "Die Adresse liegt nicht im Netz 192.168.10.0/24.",
 		"2001:db8:4711:10::77":   "",
 		"kein-ip":                "Keine gültige IP-Adresse.",
 		"2001:db8:4711:99::1234": "Die Adresse liegt in keinem IPv6-Präfix des LXC.",
@@ -184,7 +185,7 @@ func TestNet(t *testing.T) {
 			t.Errorf("%s: %+v, want %q", ip, r, want)
 		}
 	}
-	a := netip.MustParseAddr("192.0.2.50")
+	a := netip.MustParseAddr("192.168.10.50")
 	if n.Present(a) {
 		t.Fatal("present before")
 	}
