@@ -276,7 +276,7 @@ func TestPasskeysOffWithoutURL(t *testing.T) {
 		base, dir, _ := passkeyServer(t, u)
 		c := browser(t)
 		_, page, _ := fetch(t, c, "GET", base+"/login", nil, nil)
-		for _, want := range []string{`autocomplete="username webauthn"`, `name="remember" value="1"`, "Angemeldet bleiben",
+		for _, want := range []string{`autocomplete="username"`, `name="remember" value="1"`, "Angemeldet bleiben",
 			`x-data="pk95PasskeyLogin"`, "Mit Passkey anmelden", ">oder<"} {
 			if !strings.Contains(page, want) {
 				t.Errorf("%q: login page without %s", u, want)
@@ -308,6 +308,23 @@ func TestPasskeysOffWithoutURL(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, passkeyFile)); err == nil {
 			t.Errorf("%q: passkey file written although passkeys are off", u)
+		}
+	}
+}
+
+// The passkey is offered only below the form (Core 1.38.3), never as a suggestion in the user
+// name field: no "webauthn" in its autocomplete, with or without PK95_UI_URL.
+func TestNoPasskeySuggestionInUsername(t *testing.T) {
+	field := regexp.MustCompile(`<input[^>]*id="username"[^>]*>`)
+	for _, u := range []string{"", testUIURL} {
+		base, _, _ := passkeyServer(t, u)
+		_, page, _ := fetch(t, browser(t), "GET", base+"/login", nil, nil)
+		input := field.FindString(page)
+		if input == "" || strings.Contains(input, "webauthn") || !strings.Contains(input, `autocomplete="username"`) {
+			t.Errorf("%q: user name field %q", u, input)
+		}
+		if strings.Contains(page, "webauthn") {
+			t.Errorf("%q: login page still mentions webauthn", u)
 		}
 	}
 }
