@@ -12,7 +12,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=1.4.0
+ARG VERSION=1.5.0
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 # Pure Go (modernc.org/sqlite): static binary, builds for arm64 without cgo.

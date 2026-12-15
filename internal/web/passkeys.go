@@ -343,7 +343,7 @@ func (h *Handler) passkeyLogin(w http.ResponseWriter, r *http.Request) {
 	data := h.c.Sessions.takeLogin(r) // single use, whatever happens next
 	http.SetCookie(w, &http.Cookie{Name: passkeyCookie, Path: "/login", MaxAge: -1, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, Secure: secure(r)})
-	addr := clientAddr(r)
+	addr := h.clientAddr(r)
 	if wait := h.c.Sessions.locked(addr); wait > 0 {
 		jsonError(w, http.StatusTooManyRequests, lockedMessage(wait))
 		return
@@ -485,7 +485,7 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 
 // POST /account/confirm {password}
 func (h *Handler) confirmPassword(w http.ResponseWriter, r *http.Request) {
-	addr := clientAddr(r)
+	addr := h.clientAddr(r)
 	if wait := h.c.Sessions.locked(addr); wait > 0 {
 		jsonError(w, http.StatusTooManyRequests, lockedMessage(wait))
 		return

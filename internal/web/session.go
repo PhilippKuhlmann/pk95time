@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -355,14 +356,71 @@ func (s *Sessions) Authorize(r *http.Request) (signedIn, csrfOK bool) {
 	return true, equal(r.Header.Get("X-CSRF-Token"), ss.csrf)
 }
 
-// clientAddr is the peer address without port; a proxy in front counts as one client
-// (X-Forwarded-For can be forged and is not trusted).
-func clientAddr(r *http.Request) string {
+// parseProxies reads PK95_TRUSTED_PROXIES: IP addresses or CIDRs, separated by commas.
+// Invalid entries are logged and ignored.
+func parseProxies(raw string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, f := range strings.Split(raw, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(f)
+		if err != nil {
+			a, aerr := netip.ParseAddr(f)
+			if aerr != nil || a.Zone() != "" {
+				slog.Warn("PK95_TRUSTED_PROXIES: neither an IP address nor a CIDR, ignored", "entry", f)
+				continue
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+		}
+		out = append(out, p.Masked())
+	}
+	return out
+}
+
+func (h *Handler) trustedProxy(a netip.Addr) bool {
+	for _, p := range h.proxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientAddr is the visitor's address for the login limit: the peer address without port.
+// X-Forwarded-For can be forged, so it counts only when the peer is one of the proxies in
+// PK95_TRUSTED_PROXIES: then the rightmost entry that is not such a proxy itself is the visitor
+// (what stands further left came from the visitor). A missing or invalid header leaves the peer.
+func (h *Handler) clientAddr(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	peer = peer.Unmap()
+	if !h.trustedProxy(peer.WithZone("")) {
+		return peer.String()
+	}
+	visitor := peer
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			return peer.String()
+		}
+		visitor = hop.Unmap().WithZone("")
+		if !h.trustedProxy(visitor) {
+			break
+		}
+	}
+	return visitor.String()
 }
 
 // locked reports how long the address still has to wait before the next login, 0 if it may try.

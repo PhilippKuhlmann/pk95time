@@ -44,6 +44,10 @@ only the bearer token. The interface itself answers `/`, `/sources`, `/clients`,
 paths behave as before (404). Passkeys (`/login/passkey*`, `/account/passkeys*`) follow ui-kit/README.md → "Passkeys"
 of PK95 Core 1.38.0 and answer `404 {"error": …}` without a usable `PK95_UI_URL`.
 
+The login limit (five failures in 15 minutes) counts per peer address. Only when the peer is in
+`PK95_TRUSTED_PROXIES` (IPs or CIDRs, empty by default, ignored in Core mode) does it take the rightmost address in
+`X-Forwarded-For` that is not such a proxy; a missing or invalid header leaves the peer address.
+
 **Demo** (`PK95_DEMO=1`, ignored in Core mode; ui-kit/README.md → "Demo mode" of PK95 Core 1.39.0): the interface
 is on with user `demo` and password `pk95-demo-2026`, the API answers from fakes (internal/demo) with the same shapes.
 The demo is read-only: every request other than `GET` and `HEAD`, on any path and with any credentials, answers

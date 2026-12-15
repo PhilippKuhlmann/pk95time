@@ -361,3 +361,75 @@ func TestDemo(t *testing.T) {
 		}
 	}
 }
+
+// TestClientAddr: X-Forwarded-For counts only from PK95_TRUSTED_PROXIES, read from the right.
+func TestClientAddr(t *testing.T) {
+	const list = "192.0.2.10, 198.51.100.0/24,::ffff:192.0.2.20, 2001:db8:1::/48, kein-proxy, 192.0.2.0/99,"
+	if n := len(parseProxies(list)); n != 4 {
+		t.Fatalf("%d proxies, the invalid entries are ignored", n)
+	}
+	for _, c := range []struct {
+		name, proxies, peer string
+		xff                 []string
+		want                string
+	}{
+		{"no list: the header is ignored", "", "192.0.2.10:5000", []string{"203.0.113.7"}, "192.0.2.10"},
+		{"loopback is not trusted by itself", "", "127.0.0.1:5000", []string{"203.0.113.7"}, "127.0.0.1"},
+		{"only invalid entries", "kein-proxy", "192.0.2.10:5000", []string{"203.0.113.7"}, "192.0.2.10"},
+		{"untrusted peer, forged header", list, "192.0.2.11:5000", []string{"203.0.113.7"}, "192.0.2.11"},
+		{"trusted peer", list, "192.0.2.10:5000", []string{"203.0.113.7"}, "203.0.113.7"},
+		{"forged left part", list, "192.0.2.10:5000", []string{"192.0.2.99, 203.0.113.7"}, "203.0.113.7"},
+		{"forged with a proxy's address", list, "192.0.2.10:5000", []string{"192.0.2.10, 203.0.113.7"}, "203.0.113.7"},
+		{"garbage on the left is not reached", list, "192.0.2.10:5000", []string{"quatsch, 203.0.113.7"}, "203.0.113.7"},
+		{"two proxies", list, "192.0.2.10:5000", []string{"203.0.113.7, 198.51.100.4"}, "203.0.113.7"},
+		{"two header lines", list, "192.0.2.10:5000", []string{"192.0.2.99", "203.0.113.7"}, "203.0.113.7"},
+		{"no header", list, "192.0.2.10:5000", nil, "192.0.2.10"},
+		{"empty header", list, "192.0.2.10:5000", []string{""}, "192.0.2.10"},
+		{"invalid header", list, "192.0.2.10:5000", []string{"203.0.113.7, unknown"}, "192.0.2.10"},
+		{"invalid behind a second proxy", list, "192.0.2.10:5000", []string{"unknown, 198.51.100.4"}, "192.0.2.10"},
+		{"IPv4-mapped peer", list, "[::ffff:192.0.2.10]:5000", []string{"203.0.113.7"}, "203.0.113.7"},
+		{"IPv4-mapped entry", list, "192.0.2.20:5000", []string{"::ffff:203.0.113.7"}, "203.0.113.7"},
+		{"IPv6", list, "[2001:db8:1::5]:5000", []string{"2001:db8:2::7"}, "2001:db8:2::7"},
+	} {
+		h := &Handler{proxies: parseProxies(c.proxies)}
+		r := httptest.NewRequest("POST", "/login", nil)
+		r.RemoteAddr = c.peer
+		for _, v := range c.xff {
+			r.Header.Add("X-Forwarded-For", v)
+		}
+		if got := h.clientAddr(r); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// from sends every request with X-Forwarded-For, as a proxy on 127.0.0.1 would.
+type from string
+
+func (f from) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("X-Forwarded-For", string(f))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestLoginLockoutBehindProxy(t *testing.T) {
+	for _, c := range []struct {
+		proxies string
+		other   int // the login of another visitor after the first one is locked out
+	}{{"127.0.0.1", http.StatusSeeOther}, {"", http.StatusTooManyRequests}} {
+		srv := newServer(t, Config{Password: password, TrustedProxies: c.proxies})
+		first, other := browser(t), browser(t)
+		first.Transport, other.Transport = from("203.0.113.7"), from("203.0.113.8")
+		for range loginFailures {
+			login(t, first, srv.URL, "admin", "falsch")
+		}
+		// a forged left part does not help the first visitor
+		first.Transport = from("192.0.2.99, 203.0.113.7")
+		if code, _ := login(t, first, srv.URL, "admin", password); code != http.StatusTooManyRequests {
+			t.Errorf("proxies %q: the first visitor is not locked out: %d", c.proxies, code)
+		}
+		if code, _ := login(t, other, srv.URL, "admin", password); code != c.other {
+			t.Errorf("proxies %q: the other visitor: %d, want %d", c.proxies, code, c.other)
+		}
+	}
+}

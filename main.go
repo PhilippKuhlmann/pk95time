@@ -27,7 +27,7 @@ import (
 )
 
 // version is set at build time (-ldflags "-X main.version=1.2.3").
-var version = "1.4.0"
+var version = "1.5.0"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -162,7 +162,7 @@ func run() error {
 		}
 		deps.Session = sessions
 		ui, err := web.New(web.Config{Version: version, User: env.UIUser, Password: env.UIPassword,
-			PasswordHash: env.UIPasswordHash, URL: env.UIURL, DataDir: env.DataDir,
+			PasswordHash: env.UIPasswordHash, URL: env.UIURL, DataDir: env.DataDir, TrustedProxies: env.TrustedProxies,
 			API: api.New(deps), Sessions: sessions, Demo: env.Demo})
 		if err != nil {
 			return err

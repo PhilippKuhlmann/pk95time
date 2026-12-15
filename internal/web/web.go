@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -35,9 +36,12 @@ type Config struct {
 	PasswordHash string // PK95_UI_PASSWORD_HASH (bcrypt), wins over Password
 	URL          string // PK95_UI_URL, the interface's HTTPS address; without it no passkeys
 	DataDir      string // where the passkeys are kept
-	API          http.Handler
-	Sessions     *Sessions
-	Now          func() time.Time
+	// TrustedProxies is PK95_TRUSTED_PROXIES: IPs or CIDRs whose X-Forwarded-For names the
+	// visitor for the login limit; empty: the header is ignored.
+	TrustedProxies string
+	API            http.Handler
+	Sessions       *Sessions
+	Now            func() time.Time
 	// Demo (PK95_DEMO=1): the demo banner and login hint; passkeys show none and refuse
 	// adding (403 "In der Demo nicht möglich.").
 	Demo bool
@@ -46,6 +50,7 @@ type Config struct {
 // Handler serves the interface and passes everything else to the API.
 type Handler struct {
 	c        Config
+	proxies  []netip.Prefix // see clientAddr
 	hash     []byte
 	pages    map[string]*template.Template
 	login    *template.Template
@@ -82,7 +87,7 @@ func New(c Config) (*Handler, error) {
 	if c.Sessions == nil {
 		c.Sessions = NewSessions(c.Now)
 	}
-	h := &Handler{c: c, pages: map[string]*template.Template{}}
+	h := &Handler{c: c, pages: map[string]*template.Template{}, proxies: parseProxies(c.TrustedProxies)}
 	if c.PasswordHash != "" {
 		if _, err := bcrypt.Cost([]byte(c.PasswordHash)); err != nil {
 			return nil, fmt.Errorf("PK95_UI_PASSWORD_HASH is not a bcrypt hash: %w", err)
@@ -218,7 +223,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		h.renderLogin(w, r, http.StatusForbidden, username, "Das Formular war abgelaufen. Bitte erneut anmelden.", remember)
 		return
 	}
-	addr := clientAddr(r)
+	addr := h.clientAddr(r)
 	if wait := h.c.Sessions.locked(addr); wait > 0 {
 		h.renderLogin(w, r, http.StatusTooManyRequests, username, lockedMessage(wait), remember)
 		return
