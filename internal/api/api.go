@@ -60,6 +60,7 @@ type API struct {
 	tokenHash [32]byte
 	tokenOK   bool
 	mux       *http.ServeMux
+	patterns  []string // see Routes
 
 	rlMu      sync.Mutex
 	rateLimit map[string]time.Time
@@ -80,39 +81,46 @@ func New(d Deps) *API {
 	return a
 }
 
+// Routes lists the registered routes as "METHOD /path/{param}".
+func (a *API) Routes() []string { return append([]string(nil), a.patterns...) }
+
 func (a *API) routes() {
 	m := a.mux
-	m.HandleFunc("GET /core/health", a.handleHealth)
-	m.HandleFunc("GET /core/manifest", a.auth(a.handleManifest))
-	m.HandleFunc("POST /core/backup/prepare", a.auth(a.noBody(a.handleBackupPrepare)))
+	handle := func(pattern string, h http.HandlerFunc) {
+		a.patterns = append(a.patterns, pattern)
+		m.HandleFunc(pattern, h)
+	}
+	handle("GET /core/health", a.handleHealth)
+	handle("GET /core/manifest", a.auth(a.handleManifest))
+	handle("POST /core/backup/prepare", a.auth(a.noBody(a.handleBackupPrepare)))
 
-	m.HandleFunc("GET /api/status", a.apiAuth(a.handleStatus))
-	m.HandleFunc("GET /api/dashboard", a.apiAuth(a.handleDashboard))
+	handle("GET /api/status", a.apiAuth(a.handleStatus))
+	handle("GET /api/dashboard", a.apiAuth(a.handleDashboard))
 
-	m.HandleFunc("GET /api/network", a.apiAuth(a.handleNetwork))
-	m.HandleFunc("PUT /api/network", a.apiAuth(a.handleNetworkUpdate))
-	m.HandleFunc("DELETE /api/network", a.apiAuth(a.noBody(a.handleNetworkDelete)))
-	m.HandleFunc("GET /api/network/check", a.apiAuth(a.handleNetworkCheck))
+	handle("GET /api/network", a.apiAuth(a.handleNetwork))
+	handle("PUT /api/network", a.apiAuth(a.handleNetworkUpdate))
+	handle("DELETE /api/network", a.apiAuth(a.noBody(a.handleNetworkDelete)))
+	handle("GET /api/network/check", a.apiAuth(a.handleNetworkCheck))
 
-	m.HandleFunc("GET /api/sources", a.apiAuth(a.handleSources))
-	m.HandleFunc("POST /api/sources", a.apiAuth(a.handleSourceCreate))
-	m.HandleFunc("GET /api/sources/presets", a.apiAuth(a.handlePresets))
-	m.HandleFunc("POST /api/sources/test", a.apiAuth(a.handleSourceTest))
-	m.HandleFunc("GET /api/sources/{id}", a.apiAuth(a.handleSource))
-	m.HandleFunc("PUT /api/sources/{id}", a.apiAuth(a.handleSourceUpdate))
-	m.HandleFunc("DELETE /api/sources/{id}", a.apiAuth(a.noBody(a.handleSourceDelete)))
+	handle("GET /api/sources", a.apiAuth(a.handleSources))
+	handle("POST /api/sources", a.apiAuth(a.handleSourceCreate))
+	handle("GET /api/sources/presets", a.apiAuth(a.handlePresets))
+	handle("POST /api/sources/test", a.apiAuth(a.handleSourceTest))
+	handle("GET /api/sources/{id}", a.apiAuth(a.handleSource))
+	handle("PUT /api/sources/{id}", a.apiAuth(a.handleSourceUpdate))
+	handle("DELETE /api/sources/{id}", a.apiAuth(a.noBody(a.handleSourceDelete)))
 
-	m.HandleFunc("GET /api/server", a.apiAuth(a.handleServer))
-	m.HandleFunc("PUT /api/server", a.apiAuth(a.handleServerUpdate))
+	handle("GET /api/server", a.apiAuth(a.handleServer))
+	handle("PUT /api/server", a.apiAuth(a.handleServerUpdate))
 
-	m.HandleFunc("GET /api/clients", a.apiAuth(a.handleClients))
-	m.HandleFunc("DELETE /api/clients", a.apiAuth(a.noBody(a.handleClientsClear)))
+	handle("GET /api/clients", a.apiAuth(a.handleClients))
+	handle("DELETE /api/clients", a.apiAuth(a.noBody(a.handleClientsClear)))
 
-	m.HandleFunc("GET /api/stats", a.apiAuth(a.handleStats))
-	m.HandleFunc("GET /api/client-setup", a.apiAuth(a.handleClientSetup))
+	handle("GET /api/stats", a.apiAuth(a.handleStats))
+	handle("GET /api/client-setup", a.apiAuth(a.handleClientSetup))
 
-	m.HandleFunc("GET /api/settings", a.apiAuth(a.handleSettings))
-	m.HandleFunc("PUT /api/settings", a.apiAuth(a.handleSettingsUpdate))
+	handle("GET /api/settings", a.apiAuth(a.handleSettings))
+	handle("PUT /api/settings", a.apiAuth(a.handleSettingsUpdate))
 
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Nicht gefunden.")

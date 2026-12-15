@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,16 +13,21 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"pk95time/internal/api"
+	"pk95time/internal/demo"
 )
 
 // TestDemo starts the app with PK95_DEMO=1 as the container does, clicks through it and checks
 // that nothing leaves it: no command runs (chronyc, chronyd, ip, arping … are traps on PATH),
-// no DNS lookup and no HTTP request goes out, and nothing lands in the data volume. A restart
+// no DNS lookup and no HTTP request goes out, nothing lands in the data volume, and visitors
+// can change nothing (checkReadOnly). A restart
 // starts fresh: the temporary directory is gone after the stop.
 func TestDemo(t *testing.T) {
 	root := t.TempDir()
@@ -185,17 +191,9 @@ func TestDemo(t *testing.T) {
 		t.Fatalf("status: %s", body)
 	}
 
-	// visitors may change things; the source test answers from the fake
 	_, page := get("/")
 	csrf := regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)"`).FindStringSubmatch(page)[1]
 	h := map[string]string{"X-CSRF-Token": csrf}
-	if code, body := send("POST", "/api/sources/test", "application/json", `{"address":"zeit.example.com"}`, h); code != http.StatusOK ||
-		!strings.Contains(body, "203.0.113.40") {
-		t.Fatalf("source test: %d %s", code, body)
-	}
-	if code, body := send("POST", "/api/sources", "application/json", `{"kind":"server","address":"zeit.example.com"}`, h); code != http.StatusCreated {
-		t.Fatalf("add a source: %d %s", code, body)
-	}
 	if _, body := get("/api/network/check?ip=192.168.10.10&mode=managed"); !strings.Contains(body, `"ok":false`) ||
 		!strings.Contains(body, "bc:24:11:7e:20:0a") {
 		t.Fatalf("taken address: %s", body)
@@ -208,6 +206,30 @@ func TestDemo(t *testing.T) {
 	if code, body := send("GET", "/account/passkeys/options", "", "", h); code != http.StatusForbidden ||
 		strings.TrimSpace(body) != `{"error":"In der Demo nicht möglich."}` {
 		t.Fatalf("adding a passkey: %d %s", code, body)
+	}
+
+	// read-only: every write that is not on the allow-list is refused and changes nothing
+	checkReadOnly(t, get, func(method, path, body string) (int, string) {
+		return send(method, path, "application/json", body, h)
+	})
+
+	// the allow-list: the login worked above; the source test answers from the fake; logout
+	// comes last
+	tested := map[string]bool{"POST /login": true, "POST /api/sources/test": true, "POST /logout": true}
+	for r := range demo.AllowedWrites {
+		if !tested[r] {
+			t.Errorf("%s is allowed in the demo but not tested here", r)
+		}
+	}
+	if code, body := send("POST", "/api/sources/test", "application/json", `{"address":"zeit.example.com"}`, h); code != http.StatusOK ||
+		!strings.Contains(body, "203.0.113.40") {
+		t.Errorf("source test: %d %s", code, body)
+	}
+	if code, body := send("POST", "/logout", "application/x-www-form-urlencoded", url.Values{"csrf_token": {csrf}}.Encode(), nil); code != http.StatusSeeOther {
+		t.Errorf("logout: %d %s", code, body)
+	}
+	if code, _ := get("/"); code != http.StatusSeeOther {
+		t.Errorf("still signed in after the logout: %d", code)
 	}
 
 	stop()
@@ -228,6 +250,102 @@ func TestDemo(t *testing.T) {
 	if left, _ := os.ReadDir(tmp); len(left) > 0 {
 		t.Errorf("the temporary directory is still there: %v", left)
 	}
+}
+
+// checkReadOnly walks the API's route table and the interface's paths with every writing
+// method, with bodies and a session that would pass outside the demo.
+func checkReadOnly(t *testing.T, get func(string) (int, string), send func(method, path, body string) (int, string)) {
+	t.Helper()
+	bodies := map[string]string{
+		"PUT /api/network":      `{"ip_mode":"managed","ipv4":"192.168.10.50","ipv6":"","dns_name":"fremd.example.com"}`,
+		"POST /api/sources":     `{"kind":"server","address":"zeit.example.com","name":"fremd"}`,
+		"PUT /api/sources/{id}": `{"enabled":false,"name":"fremd"}`,
+		"PUT /api/server":       `{"enabled":false}`,
+		"PUT /api/settings":     `{"stats_days":7}`,
+	}
+	before := demoData(t, get)
+	methods := []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	routes := map[string]bool{}
+	for _, r := range api.New(api.Deps{}).Routes() {
+		method, path, _ := strings.Cut(r, " ")
+		if method != http.MethodGet {
+			routes[r] = true
+		}
+		for _, m := range methods {
+			routes[m+" "+path] = true
+		}
+	}
+	if !routes["PUT /api/settings"] || !routes["POST /core/backup/prepare"] {
+		t.Fatalf("the route table is incomplete: %v", routes)
+	}
+	for _, path := range []string{"/", "/login", "/logout", "/login/passkey", "/login/passkey/options", "/account",
+		"/account/confirm", "/account/passkeys", "/account/passkeys/abc", "/ui/pk95.js", "/api/neue-route"} {
+		for _, m := range methods {
+			routes[m+" "+path] = true
+		}
+	}
+	for r := range bodies {
+		if !routes[r] {
+			t.Errorf("%s is no longer a route", r)
+		}
+	}
+	for r := range routes {
+		if _, ok := demo.AllowedWrites[r]; ok {
+			continue
+		}
+		method, path, _ := strings.Cut(r, " ")
+		code, body := send(method, strings.ReplaceAll(path, "{id}", "1"), bodies[r])
+		if code != http.StatusForbidden || strings.TrimSpace(body) != `{"error":"In der Demo nicht möglich."}` {
+			t.Errorf("%s: %d %.300s", r, code, body)
+		}
+	}
+	if after := demoData(t, get); after != before {
+		t.Errorf("the demo data changed:\n%s\n%s", before, after)
+	}
+}
+
+// demoData is everything a visitor could change, without the values that move by themselves.
+func demoData(t *testing.T, get func(string) (int, string)) string {
+	t.Helper()
+	var out strings.Builder
+	for _, p := range []string{"/api/network", "/api/server", "/api/settings"} {
+		code, body := get(p)
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d %s", p, code, body)
+		}
+		out.WriteString(p + " " + strings.TrimSpace(body) + "\n")
+	}
+	for _, l := range []struct {
+		path string
+		keys []string
+	}{
+		{"/api/sources", []string{"id", "kind", "preset", "address", "name", "prefer", "max_sources", "enabled", "updated_at"}},
+		{"/api/clients?hours=720", []string{"address", "first_seen_at"}},
+	} {
+		path, keys := l.path, l.keys
+		_, body := get(path)
+		var list struct{ Items []map[string]any }
+		if json.Unmarshal([]byte(body), &list) != nil || len(list.Items) == 0 {
+			if err := json.Unmarshal([]byte(body), &list.Items); err != nil || len(list.Items) == 0 {
+				t.Fatalf("%s: %s", path, body)
+			}
+		}
+		var lines []string
+		for _, item := range list.Items {
+			line := path
+			for _, k := range keys {
+				v, ok := item[k]
+				if !ok {
+					t.Fatalf("%s: no %s in %v", path, k, item)
+				}
+				line += fmt.Sprintf(" %v", v)
+			}
+			lines = append(lines, line)
+		}
+		sort.Strings(lines) // the clients are ordered by their last request
+		out.WriteString(strings.Join(lines, "\n") + "\n")
+	}
+	return out.String()
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)

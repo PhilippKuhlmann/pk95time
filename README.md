@@ -114,7 +114,7 @@ Voraussetzungen:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.3.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.4.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -189,7 +189,7 @@ docker run -d --name pk95-time --restart unless-stopped \
   -e PK95_UI_URL=https://time.example.com \
   -e TZ=Europe/Berlin \
   -v ./data:/var/lib/pk95time \
-  ghcr.io/philippkuhlmann/pk95-time:1.3.0
+  ghcr.io/philippkuhlmann/pk95-time:1.4.0
 ```
 
 Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
@@ -197,7 +197,7 @@ Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.3.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.4.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -259,7 +259,7 @@ Passkey-Knopf; Anmelden mit dem Passwort geht immer.
 Zum Ausprobieren ohne Proxmox, ohne chrony und ohne Einrichtung:
 
 ```bash
-docker run --rm -p 8123:8123 -e PK95_DEMO=1 ghcr.io/philippkuhlmann/pk95-time:1.3.0
+docker run --rm -p 8123:8123 -e PK95_DEMO=1 ghcr.io/philippkuhlmann/pk95-time:1.4.0
 ```
 
 Dann <http://localhost:8123> öffnen und mit Benutzer `demo`, Passwort `pk95-demo-2026` anmelden.
@@ -267,9 +267,11 @@ Dann <http://localhost:8123> öffnen und mit Benutzer `demo`, Passwort `pk95-dem
 - **Nichts ist echt:** Die App startet kein chronyd, richtet keine Adresse ein, fragt keinen Zeitserver und keinen
   DNS-Server und sendet nichts nach außen. Quellen, Clients und Abweichungen sind Beispieldaten (dieselben wie in der
   Demo von PK95 Core), die Zeiten laufen ab dem Start mit.
-- **Frisch bei jedem Start:** Die Daten liegen in einem temporären Verzeichnis, nie im Datenvolume. Änderungen sind
-  erlaubt, ein Neustart setzt alles zurück.
-- **Gesperrt:** Passkeys (die Liste bleibt leer, Anlegen lehnt die Demo ab). `PK95_UI_PASSWORD` gilt in der Demo nicht.
+- **Nur ansehen:** Alle Seiten, Filter, Suchen und Formulare funktionieren, aber Speichern, Ändern und Löschen lehnt
+  die Demo mit „In der Demo nicht möglich.“ ab, auch über die API. Passkeys gibt es nicht. Der Test einer Zeitquelle
+  zeigt ein nachgestelltes Ergebnis.
+- **Frisch bei jedem Start:** Die Daten liegen in einem temporären Verzeichnis, nie im Datenvolume.
+  `PK95_UI_PASSWORD` gilt in der Demo nicht.
 - Unter PK95 Core hat `PK95_DEMO` keine Wirkung.
 
 ## Konfiguration

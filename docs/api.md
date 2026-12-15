@@ -46,8 +46,10 @@ of PK95 Core 1.38.0 and answer `404 {"error": …}` without a usable `PK95_UI_UR
 
 **Demo** (`PK95_DEMO=1`, ignored in Core mode; ui-kit/README.md → "Demo mode" of PK95 Core 1.39.0): the interface
 is on with user `demo` and password `pk95-demo-2026`, the API answers from fakes (internal/demo) with the same shapes.
-`GET /account/passkeys` answers `[]`; every other `/account/*` route answers `403 {"error": "In der Demo nicht
-möglich."}`; `/login/passkey*` answer 404.
+The demo is read-only: every request other than `GET` and `HEAD`, on any path and with any credentials, answers
+`403 {"error": "In der Demo nicht möglich."}`, except `POST /login`, `POST /logout` and `POST /api/sources/test`
+(`demo.AllowedWrites`). `GET /account/passkeys` answers `[]`, `GET /account/passkeys/options` the same 403,
+`GET /login/passkey/options` 404.
 
 ## Core protocol routes
 

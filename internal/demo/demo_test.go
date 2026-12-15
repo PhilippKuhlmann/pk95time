@@ -2,8 +2,11 @@ package demo
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,5 +219,39 @@ func TestProc(t *testing.T) {
 	_ = p.Restart()
 	if st, _ = p.Snapshot(); st.Since != now.UnixMilli() || st.PID != 42 || prepared != 2 {
 		t.Fatalf("restart: %+v, %d", st, prepared)
+	}
+}
+
+func TestReadOnly(t *testing.T) {
+	reached := false
+	h := ReadOnly(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { reached = true }))
+	for _, c := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"GET", "/api/settings", true}, {"HEAD", "/", true},
+		{"POST", "/login", true}, {"POST", "/logout", true}, {"POST", "/api/sources/test", true},
+		{"PUT", "/api/settings", false}, {"POST", "/api/sources", false}, {"DELETE", "/api/clients", false},
+		{"POST", "/api/neue-route", false}, {"PATCH", "/", false}, {"OPTIONS", "/", false}, {"get", "/", false},
+		// only the exact method and path are allowed
+		{"PUT", "/login", false}, {"POST", "/login/", false}, {"POST", "/api/sources/test/../1", false},
+		{"POST", "/login/passkey", false},
+	} {
+		reached = false
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Method, r.URL.Path = c.method, c.path
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if reached != c.want {
+			t.Errorf("%s %s: reached the app %v", c.method, c.path, reached)
+		}
+		if !c.want && (w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != `{"error":"`+Locked+`"}`) {
+			t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body)
+		}
+	}
+	for r, why := range AllowedWrites {
+		if why == "" {
+			t.Errorf("%s: say why it is harmless", r)
+		}
 	}
 }

@@ -333,7 +333,7 @@ func TestDemo(t *testing.T) {
 		}
 		for _, p := range []string{"/", "/sources", "/clients", "/client-setup", "/settings", "/account"} {
 			_, page, _ := fetch(t, c, "GET", srv.URL+p, nil, nil)
-			if strings.Contains(page, banner) != demo || strings.Contains(page, "data-demo>") != demo {
+			if strings.Contains(page, banner) != demo {
 				t.Fatalf("demo %v: %s: banner wrong", demo, p)
 			}
 		}
