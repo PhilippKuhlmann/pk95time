@@ -172,3 +172,19 @@ func TestFromEnvDemo(t *testing.T) {
 		t.Fatal("under Core PK95_DEMO has no effect")
 	}
 }
+
+func TestFromEnvTrustedProxies(t *testing.T) {
+	t.Setenv("PK95_CORE_MODE", "")
+	t.Setenv("PK95_TRUSTED_PROXIES", "")
+	if p := FromEnv().TrustedProxies; p != "" {
+		t.Fatalf("default: %q", p)
+	}
+	t.Setenv("PK95_TRUSTED_PROXIES", "192.0.2.10")
+	if p := FromEnv().TrustedProxies; p != "192.0.2.10" {
+		t.Fatalf("set: %q", p)
+	}
+	t.Setenv("PK95_CORE_MODE", "1")
+	if p := FromEnv().TrustedProxies; p != "" {
+		t.Fatalf("under Core it has no effect: %q", p)
+	}
+}

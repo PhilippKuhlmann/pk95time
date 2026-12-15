@@ -72,7 +72,8 @@ func TestDemo(t *testing.T) {
 	for k, v := range map[string]string{
 		"PK95_DEMO": "1", "PK95TIME_LISTEN": addr, "PK95TIME_DATA_DIR": vol, "PK95TIME_RUN_DIR": filepath.Join(vol, "run"),
 		"TMPDIR": tmp, "PATH": bin, "PK95_UI_PASSWORD": "beispiel-passwort", "PK95_UI_URL": "https://zeit.example.com",
-		"PK95_CORE_MODE": "", "PK95_CORE_URL": "", "PK95TIME_TOKEN": "", "PK95TIME_CHRONYC": "", "PK95TIME_CHRONYD": "",
+		"PK95_TRUSTED_PROXIES": "127.0.0.1",
+		"PK95_CORE_MODE":       "", "PK95_CORE_URL": "", "PK95TIME_TOKEN": "", "PK95TIME_CHRONYC": "", "PK95TIME_CHRONYD": "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -141,6 +142,7 @@ func TestDemo(t *testing.T) {
 	}
 
 	// the login page shows the demo login; the demo password counts, PK95_UI_PASSWORD not
+	visitor := map[string]string{} // X-Forwarded-For of the next logins
 	login := func(user, pass string) int {
 		t.Helper()
 		_, page := get("/login")
@@ -149,12 +151,21 @@ func TestDemo(t *testing.T) {
 		}
 		csrf := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`).FindStringSubmatch(page)[1]
 		code, _ := send("POST", "/login", "application/x-www-form-urlencoded",
-			url.Values{"csrf_token": {csrf}, "username": {user}, "password": {pass}}.Encode(), nil)
+			url.Values{"csrf_token": {csrf}, "username": {user}, "password": {pass}}.Encode(), visitor)
 		return code
 	}
 	if code := login("demo", "beispiel-passwort"); code == http.StatusSeeOther {
 		t.Fatal("PK95_UI_PASSWORD counts in the demo")
 	}
+	// behind a trusted proxy one visitor's failures do not lock the others out
+	visitor["X-Forwarded-For"] = "203.0.113.7"
+	for range 5 {
+		login("demo", "falsch")
+	}
+	if code := login("demo", "pk95-demo-2026"); code != http.StatusTooManyRequests {
+		t.Fatalf("login after five failures: %d", code)
+	}
+	visitor["X-Forwarded-For"] = "203.0.113.8"
 	if code := login("demo", "pk95-demo-2026"); code != http.StatusSeeOther {
 		t.Fatalf("demo login: %d", code)
 	}

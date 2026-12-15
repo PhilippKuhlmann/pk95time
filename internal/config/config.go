@@ -28,6 +28,7 @@ type Env struct {
 	UIPassword     string // PK95_UI_PASSWORD
 	UIPasswordHash string // PK95_UI_PASSWORD_HASH (bcrypt), wins over UIPassword
 	UIURL          string // PK95_UI_URL, the interface's HTTPS address (passkeys)
+	TrustedProxies string // PK95_TRUSTED_PROXIES, see web.Config; ignored in Core mode
 
 	// Demo (PK95_DEMO=1, internal/demo): every backend is a fake, the data live in a temporary
 	// directory. Ignored in Core mode.
@@ -39,7 +40,7 @@ func (e Env) UIEnabled() bool { return e.Demo || e.UIPassword != "" || e.UIPassw
 
 // FromEnv reads the environment.
 func FromEnv() Env {
-	return Env{
+	e := Env{
 		Listen:    getenv("PK95TIME_LISTEN", "0.0.0.0:8123"),
 		DataDir:   getenv("PK95TIME_DATA_DIR", "/var/lib/pk95time"),
 		RunDir:    getenv("PK95TIME_RUN_DIR", "/run/pk95time"),
@@ -56,7 +57,12 @@ func FromEnv() Env {
 		UIPasswordHash: strings.TrimSpace(os.Getenv("PK95_UI_PASSWORD_HASH")),
 		UIURL:          strings.TrimSpace(os.Getenv("PK95_UI_URL")),
 		Demo:           Flag(os.Getenv("PK95_DEMO")) && os.Getenv("PK95_CORE_MODE") != "1",
+		TrustedProxies: os.Getenv("PK95_TRUSTED_PROXIES"),
 	}
+	if e.CoreMode {
+		e.TrustedProxies = ""
+	}
+	return e
 }
 
 // Flag reads a switch: 1, true, yes or on.

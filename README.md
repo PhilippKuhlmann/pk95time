@@ -114,7 +114,7 @@ Voraussetzungen:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.4.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.5.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -189,7 +189,7 @@ docker run -d --name pk95-time --restart unless-stopped \
   -e PK95_UI_URL=https://time.example.com \
   -e TZ=Europe/Berlin \
   -v ./data:/var/lib/pk95time \
-  ghcr.io/philippkuhlmann/pk95-time:1.4.0
+  ghcr.io/philippkuhlmann/pk95-time:1.5.0
 ```
 
 Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
@@ -197,7 +197,7 @@ Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.4.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.5.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -241,7 +241,8 @@ Passkey-Knopf; Anmelden mit dem Passwort geht immer.
 </picture>
 
 - **Anmeldung:** ein Benutzer (`PK95_UI_USER`, Vorgabe `admin`). Ist `PK95_UI_PASSWORD_HASH` gesetzt, gilt nur der
-  Hash. Nach fünf Fehlversuchen von einer Adresse ist die Anmeldung 15 Minuten gesperrt.
+  Hash. Nach fünf Fehlversuchen von einer Adresse ist die Anmeldung 15 Minuten gesperrt. Hinter einem Reverse-Proxy
+  dessen Adresse in `PK95_TRUSTED_PROXIES` eintragen, sonst gilt die Sperre für alle Besucher gemeinsam.
 - **Sitzung:** Mit „Angemeldet bleiben“ hält sie 30 Tage, auch über Neustarts und Updates (gespeichert im Datenvolume,
   nur ein Hash des Cookies). Ohne endet sie mit dem Browser, nach 12 Stunden ohne Nutzung oder spätestens nach 7 Tagen,
   und ein Neustart meldet ab. Das Cookie ist `HttpOnly` und `SameSite=Strict`, hinter einem HTTPS-Proxy
@@ -259,7 +260,7 @@ Passkey-Knopf; Anmelden mit dem Passwort geht immer.
 Zum Ausprobieren ohne Proxmox, ohne chrony und ohne Einrichtung:
 
 ```bash
-docker run --rm -p 8123:8123 -e PK95_DEMO=1 ghcr.io/philippkuhlmann/pk95-time:1.4.0
+docker run --rm -p 8123:8123 -e PK95_DEMO=1 ghcr.io/philippkuhlmann/pk95-time:1.5.0
 ```
 
 Dann <http://localhost:8123> öffnen und mit Benutzer `demo`, Passwort `pk95-demo-2026` anmelden.
@@ -289,6 +290,7 @@ Dann <http://localhost:8123> öffnen und mit Benutzer `demo`, Passwort `pk95-dem
 | `PK95_UI_PASSWORD_HASH` | – | dasselbe als bcrypt-Hash (`$2a$`, `$2b$`, `$2y$`); geht `PK95_UI_PASSWORD` vor |
 | `PK95_UI_USER` | `admin` | Benutzername der Oberfläche |
 | `PK95_UI_URL` | – | Adresse der Oberfläche mit HTTPS (`https://time.example.com`); gesetzt: Passkeys an |
+| `PK95_TRUSTED_PROXIES` | – | Reverse-Proxys vor der Oberfläche, deren `X-Forwarded-For` als Adresse des Besuchers gilt (Sperre nach Fehlversuchen); IP-Adressen oder CIDRs mit Komma, z. B. `192.0.2.10`. Leer: Der Kopf zählt nicht, hinter einem Proxy sperren Fehlversuche dann alle Besucher |
 | `PK95_DEMO` | – | `1`, `true`, `yes` oder `on`: Demo mit Beispieldaten, siehe [Demo](#demo) |
 | `TZ` | `UTC` | Zeitzone der Zeiten in der Oberfläche |
 
