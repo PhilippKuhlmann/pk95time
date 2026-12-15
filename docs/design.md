@@ -177,8 +177,7 @@ same address, which the app must find and give way to.
 
 `PK95_DEMO=1` (ui-kit/README.md → "Demo mode" of PK95 Core 1.39.0) swaps every backend for a fake from
 `internal/demo` and keeps the rest (monitor, API, interface, background jobs) as it is: `demo.Chronyc` answers the
-chronyc commands as CSV from the sample data and from the sources in the store, so sources a visitor adds or switches
-off change what "chronyd" selects (without any, it serves its local clock); `demo.Proc` stands in for the supervisor
+chronyc commands as CSV from the sample data and from the sources in the store; `demo.Proc` stands in for the supervisor
 and only lets the monitor write chrony.conf; `demo.Net` validates addresses with the real rules and knows the taken
 addresses of the demo LAN; `demo.Prober` and `demo.Resolve` replace the source test and reverse DNS; events only go to
 the log. The data are Core's `app/Demo/Apps/TimeDemo.php`, taken as they are (the Muster GmbH LAN 192.168.10.0/24,
@@ -186,3 +185,8 @@ the log. The data are Core's `app/Demo/Apps/TimeDemo.php`, taken as they are (th
 temporary directory before the monitor starts, with 12 days of samples and client counters relative to the start; the
 directory is removed at the stop, the data volume is never opened. `TestDemo` in `main_test.go` runs the real `run()`
 with trap programs on `PATH` and recording DNS and HTTP clients and fails if anything goes out or lands in the volume.
+
+The demo is read-only, because a public demo must not be defaced or emptied by its visitors. `demo.ReadOnly` wraps the
+finished handler in `main.go` and refuses everything but `GET`, `HEAD` and the exact routes in `demo.AllowedWrites`
+(deny by default: a new route is locked until it is listed there with a reason). `checkReadOnly` in `main_test.go`
+walks `api.Routes()` and the interface's paths with every writing method and compares the data before and after.

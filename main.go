@@ -27,7 +27,7 @@ import (
 )
 
 // version is set at build time (-ldflags "-X main.version=1.2.3").
-var version = "1.3.0"
+var version = "1.4.0"
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
@@ -171,6 +171,9 @@ func run() error {
 		slog.Info("web interface on", "user", env.UIUser)
 	} else {
 		handler = api.New(deps)
+	}
+	if env.Demo {
+		handler = demo.ReadOnly(handler) // in front of everything: visitors change nothing
 	}
 	srv := &http.Server{
 		Addr: env.Listen, Handler: handler,
