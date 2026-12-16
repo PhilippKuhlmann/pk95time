@@ -311,3 +311,10 @@ API: [docs/api.md](docs/api.md). Code und Kommentare auf Englisch, Texte für Nu
 `example.com`, `muster.example`, `muster.internal`, `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` und
 `2001:db8::/32`; die Demo übernimmt die Werte der Demo von PK95 Core, dazu gehört das LAN der Muster GmbH
 `192.168.10.0/24`. Ein Tag `vX.Y.Z` baut das Image und setzt `latest`.
+
+## Lizenz
+
+PK95 Time ist freie Software unter der [GNU Affero General Public License, Version 3](LICENSE)
+(AGPL-3.0-only), Copyright © 2026 Philipp Kuhlmann. Du darfst es nutzen, ändern und weitergeben. Gibst du es weiter
+oder bietest du eine geänderte Version über ein Netzwerk an, gehört der Quellcode unter derselben Lizenz dazu.
+Mitgelieferte Bibliotheken, Schriften und Daten behalten ihre eigenen Lizenzen.
