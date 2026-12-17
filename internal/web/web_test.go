@@ -433,3 +433,26 @@ func TestLoginLockoutBehindProxy(t *testing.T) {
 		}
 	}
 }
+
+// TestLoginDrawing: the login page shows Time's drawing for the light and the dark theme, and
+// both files are served without a login.
+func TestLoginDrawing(t *testing.T) {
+	srv := newServer(t, Config{Password: password})
+	c := browser(t)
+	_, page, _ := fetch(t, c, "GET", srv.URL+"/login", nil, nil)
+	srcs := regexp.MustCompile(`<img src="(/ui/plans/[^"]+)"`).FindAllStringSubmatch(page, -1)
+	if len(srcs) != 2 || !strings.HasPrefix(srcs[0][1], "/ui/plans/time.svg?v=") ||
+		!strings.HasPrefix(srcs[1][1], "/ui/plans/time-dark.svg?v=") {
+		t.Fatalf("drawings on the login page: %v", srcs)
+	}
+	for _, s := range srcs {
+		code, body, h := fetch(t, c, "GET", srv.URL+s[1], nil, nil)
+		if code != http.StatusOK || h.Get("Content-Type") != "image/svg+xml" || !strings.HasPrefix(body, "<svg ") {
+			t.Errorf("%s: %d %s %.40s", s[1], code, h.Get("Content-Type"), body)
+		}
+	}
+	plans, err := files.ReadDir("ui/plans")
+	if err != nil || len(plans) != 2 {
+		t.Errorf("only Time's own drawings are shipped: %v %v", plans, err)
+	}
+}
