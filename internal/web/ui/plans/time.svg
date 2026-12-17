@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 16 760 596" width="760" height="596">
+<!-- time: a clock between its time sources and its clients. Names and addresses are examples. -->
+<style>svg{--bg:#f1f6fc;--f:#e3eefa;--l:#9ec2e7;--m:#4d82cd;--t:#305392;--d:#3967b3;--p:#1f73d6;--hi:#1f73d6;--w:#b45f06} text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; } .l { stroke: var(--l); stroke-width: 1.7; fill: none; } .m { stroke: var(--m); stroke-width: 2; fill: none; } .w { stroke: var(--w); stroke-width: 1.8; fill: none; } .h { fill: var(--hi); } .s { fill: var(--f); } .o { fill: var(--bg); } .wf { fill: var(--w); } .ph { stroke: var(--p); } .dash { stroke-dasharray: 7 5; } .t { font-size: 15px; font-weight: 500; fill: var(--t); } .d { font-size: 12.5px; fill: var(--d); } .wt { font-size: 12.5px; font-weight: 500; fill: var(--w); } .c { text-anchor: middle; } .e { text-anchor: end; } .p { stroke: var(--p); stroke-width: 3; stroke-linecap: round; fill: none; stroke-dasharray: 3 100; animation: run 6s linear infinite; } .pw { stroke: var(--w); } .k { fill: var(--p); animation: blink 4s ease-in-out infinite; } .on { animation: on 10s ease-in-out infinite; } .grow { transform-box: fill-box; transform-origin: left center; animation: grow 10s ease-in-out infinite; } .ping { transform-box: fill-box; transform-origin: center; animation: ping 4.5s ease-out infinite; } .x1 { animation: x1 9s ease-in-out infinite; } .x2 { animation: x2 9s ease-in-out infinite; opacity: 0; } .alt { animation: alt 10s ease-in-out infinite; opacity: 0; } .neu { animation: neu 10s ease-in-out infinite; } .fill { transform-box: fill-box; transform-origin: left center; animation: fill 10s ease-in-out infinite; } @keyframes run { from { stroke-dashoffset: 103; } to { stroke-dashoffset: 0; } } @keyframes blink { 50% { opacity: .25; } } @keyframes on { 0%, 100% { opacity: .16; } 12%, 80% { opacity: 1; } } @keyframes grow { 0% { transform: scaleX(0); } 25%, 90% { transform: scaleX(1); } 100% { transform: scaleX(0); } } @keyframes ping { from { transform: scale(.35); opacity: .9; } to { transform: scale(1); opacity: 0; } } @keyframes x1 { 0%, 44% { opacity: 1; } 50%, 94% { opacity: 0; } 100% { opacity: 1; } } @keyframes x2 { 0%, 44% { opacity: 0; } 50%, 94% { opacity: 1; } 100% { opacity: 0; } } @keyframes spin { to { transform: rotate(360deg); } } @keyframes slide { to { transform: translateX(-200px); } } @keyframes pull { 0%, 100% { transform: translateX(0); } 30%, 60% { transform: translateX(34px); } } @keyframes ecg { from { stroke-dashoffset: 100; } 60%, 100% { stroke-dashoffset: 0; } } @keyframes sway { 0%, 100% { transform: rotate(-14deg); } 50% { transform: rotate(16deg); } } @keyframes drop { 0% { transform: translateY(-34px); opacity: 0; } 18%, 90% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } } @keyframes alt { 0%, 24% { opacity: 1; } 30%, 94% { opacity: 0; } 100% { opacity: 1; } } @keyframes neu { 0%, 24% { opacity: 0; } 30%, 94% { opacity: 1; } 100% { opacity: 0; } } @keyframes fill { 0% { transform: scaleX(0); } 26%, 94% { transform: scaleX(1); opacity: 1; } 100% { transform: scaleX(1); opacity: 0; } } @media (prefers-reduced-motion: reduce) { * { animation: none !important; } .p, .ping { opacity: 0; } }</style>
+<rect x="6" y="30" width="164" height="64" class="l s"/>
+<text x="20" y="56" class="t">Quelle 1</text>
+<text x="20" y="76" class="d">Stratum 1</text>
+<path d="M170 62 H250 V165" class="l"/>
+<path d="M170 62 H250 V165" pathLength="100" class="p" style="animation-duration:4.7s;animation-delay:0s"/>
+<rect x="590" y="30" width="164" height="64" class="l s"/>
+<text x="604" y="56" class="t">Quelle 2</text>
+<text x="604" y="76" class="d">Stratum 1</text>
+<path d="M590 62 H510 V165" class="l"/>
+<path d="M590 62 H510 V165" pathLength="100" class="p" style="animation-duration:5.7s;animation-delay:-2s"/>
+<rect x="6" y="158" width="164" height="64" class="l s"/>
+<text x="20" y="184" class="t">Quelle 3</text>
+<text x="20" y="204" class="d">Stratum 2</text>
+<path d="M170 190 H226" class="l"/>
+<path d="M170 190 H226" pathLength="100" class="p" style="animation-duration:3.1s;animation-delay:0s"/>
+<rect x="590" y="158" width="164" height="64" class="w dash"/>
+<text x="604" y="184" class="t">Quelle 4</text>
+<text x="604" y="204" class="d">verworfen</text>
+<path d="M590 190 H534" class="w dash"/>
+<path d="M380 486 V520 M88 520 H672" class="l"/>
+<path d="M101 520 V548" class="l"/>
+<rect x="20" y="548" width="162" height="52" class="l s"/>
+<text x="34" y="579.0" class="t">Server</text>
+<path d="M380 486 V520 H101 V548" pathLength="100" class="p" style="animation-duration:4.9s;animation-delay:-0.0s"/>
+<circle cx="162" cy="574" r="4.5" class="k" style="animation-delay:0s"/>
+<path d="M287 520 V548" class="l"/>
+<rect x="206" y="548" width="162" height="52" class="l s"/>
+<text x="220" y="579.0" class="t">Clients</text>
+<path d="M380 486 V520 H287 V548" pathLength="100" class="p" style="animation-duration:5.7s;animation-delay:-1.4s"/>
+<circle cx="348" cy="574" r="4.5" class="k" style="animation-delay:-1s"/>
+<path d="M473 520 V548" class="l"/>
+<rect x="392" y="548" width="162" height="52" class="l s"/>
+<text x="406" y="579.0" class="t">Kameras</text>
+<path d="M380 486 V520 H473 V548" pathLength="100" class="p" style="animation-duration:6.5s;animation-delay:-2.8s"/>
+<circle cx="534" cy="574" r="4.5" class="k" style="animation-delay:-2s"/>
+<path d="M659 520 V548" class="l"/>
+<rect x="578" y="548" width="162" height="52" class="l s"/>
+<text x="592" y="579.0" class="t">Telefone</text>
+<path d="M380 486 V520 H659 V548" pathLength="100" class="p" style="animation-duration:7.300000000000001s;animation-delay:-4.199999999999999s"/>
+<circle cx="720" cy="574" r="4.5" class="k" style="animation-delay:-3s"/>
+<circle cx="380" cy="300" r="186" class="m s"/>
+<circle cx="380" cy="300" r="172" class="l"/>
+<path d="M380.0 134.0 L380.0 158.0" class="m" style="stroke-width:3.5"/>
+<path d="M397.4 134.9 L396.3 144.9" class="l"/>
+<path d="M414.5 137.6 L412.4 147.4" class="l"/>
+<path d="M431.3 142.1 L428.2 151.6" class="l"/>
+<path d="M447.5 148.4 L443.5 157.5" class="l"/>
+<path d="M463.0 156.2 L451.0 177.0" class="m" style="stroke-width:3.5"/>
+<path d="M477.6 165.7 L471.7 173.8" class="l"/>
+<path d="M491.1 176.6 L484.4 184.1" class="l"/>
+<path d="M503.4 188.9 L495.9 195.6" class="l"/>
+<path d="M514.3 202.4 L506.2 208.3" class="l"/>
+<path d="M523.8 217.0 L503.0 229.0" class="m" style="stroke-width:3.5"/>
+<path d="M531.6 232.5 L522.5 236.5" class="l"/>
+<path d="M537.9 248.7 L528.4 251.8" class="l"/>
+<path d="M542.4 265.5 L532.6 267.6" class="l"/>
+<path d="M545.1 282.6 L535.1 283.7" class="l"/>
+<path d="M546.0 300.0 L522.0 300.0" class="m" style="stroke-width:3.5"/>
+<path d="M545.1 317.4 L535.1 316.3" class="l"/>
+<path d="M542.4 334.5 L532.6 332.4" class="l"/>
+<path d="M537.9 351.3 L528.4 348.2" class="l"/>
+<path d="M531.6 367.5 L522.5 363.5" class="l"/>
+<path d="M523.8 383.0 L503.0 371.0" class="m" style="stroke-width:3.5"/>
+<path d="M514.3 397.6 L506.2 391.7" class="l"/>
+<path d="M503.4 411.1 L495.9 404.4" class="l"/>
+<path d="M491.1 423.4 L484.4 415.9" class="l"/>
+<path d="M477.6 434.3 L471.7 426.2" class="l"/>
+<path d="M463.0 443.8 L451.0 423.0" class="m" style="stroke-width:3.5"/>
+<path d="M447.5 451.6 L443.5 442.5" class="l"/>
+<path d="M431.3 457.9 L428.2 448.4" class="l"/>
+<path d="M414.5 462.4 L412.4 452.6" class="l"/>
+<path d="M397.4 465.1 L396.3 455.1" class="l"/>
+<path d="M380.0 466.0 L380.0 442.0" class="m" style="stroke-width:3.5"/>
+<path d="M362.6 465.1 L363.7 455.1" class="l"/>
+<path d="M345.5 462.4 L347.6 452.6" class="l"/>
+<path d="M328.7 457.9 L331.8 448.4" class="l"/>
+<path d="M312.5 451.6 L316.5 442.5" class="l"/>
+<path d="M297.0 443.8 L309.0 423.0" class="m" style="stroke-width:3.5"/>
+<path d="M282.4 434.3 L288.3 426.2" class="l"/>
+<path d="M268.9 423.4 L275.6 415.9" class="l"/>
+<path d="M256.6 411.1 L264.1 404.4" class="l"/>
+<path d="M245.7 397.6 L253.8 391.7" class="l"/>
+<path d="M236.2 383.0 L257.0 371.0" class="m" style="stroke-width:3.5"/>
+<path d="M228.4 367.5 L237.5 363.5" class="l"/>
+<path d="M222.1 351.3 L231.6 348.2" class="l"/>
+<path d="M217.6 334.5 L227.4 332.4" class="l"/>
+<path d="M214.9 317.4 L224.9 316.3" class="l"/>
+<path d="M214.0 300.0 L238.0 300.0" class="m" style="stroke-width:3.5"/>
+<path d="M214.9 282.6 L224.9 283.7" class="l"/>
+<path d="M217.6 265.5 L227.4 267.6" class="l"/>
+<path d="M222.1 248.7 L231.6 251.8" class="l"/>
+<path d="M228.4 232.5 L237.5 236.5" class="l"/>
+<path d="M236.2 217.0 L257.0 229.0" class="m" style="stroke-width:3.5"/>
+<path d="M245.7 202.4 L253.8 208.3" class="l"/>
+<path d="M256.6 188.9 L264.1 195.6" class="l"/>
+<path d="M268.9 176.6 L275.6 184.1" class="l"/>
+<path d="M282.4 165.7 L288.3 173.8" class="l"/>
+<path d="M297.0 156.2 L309.0 177.0" class="m" style="stroke-width:3.5"/>
+<path d="M312.5 148.4 L316.5 157.5" class="l"/>
+<path d="M328.7 142.1 L331.8 151.6" class="l"/>
+<path d="M345.5 137.6 L347.6 147.4" class="l"/>
+<path d="M362.6 134.9 L363.7 144.9" class="l"/>
+<g transform="rotate(305 380 300)">
+<g style="transform-origin:380px 300px;animation:spin 43200s linear infinite">
+<path d="M380 300 V216" class="m" style="stroke-width:8;stroke-linecap:round"/></g></g>
+<g transform="rotate(50 380 300)">
+<g style="transform-origin:380px 300px;animation:spin 3600s linear infinite">
+<path d="M380 300 V177" class="m" style="stroke-width:5.5;stroke-linecap:round"/></g></g>
+<g transform="rotate(200 380 300)">
+<g style="transform-origin:380px 300px;animation:spin 60s steps(60) infinite">
+<path d="M380 322 V162" class="m ph" style="stroke-width:2.4;stroke-linecap:round"/></g></g>
+<circle cx="380" cy="300" r="8" class="h"/>
+<rect x="308" y="352" width="144" height="42" rx="4" class="l o"/>
+<text x="380" y="379" class="t c">+0,3 ms</text>
+</svg>
