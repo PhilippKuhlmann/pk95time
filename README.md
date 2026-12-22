@@ -114,7 +114,7 @@ Voraussetzungen:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.6.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.7.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -189,7 +189,7 @@ docker run -d --name pk95-time --restart unless-stopped \
   -e PK95_UI_URL=https://time.example.com \
   -e TZ=Europe/Berlin \
   -v ./data:/var/lib/pk95time \
-  ghcr.io/philippkuhlmann/pk95-time:1.6.0
+  ghcr.io/philippkuhlmann/pk95-time:1.7.0
 ```
 
 Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
@@ -197,7 +197,7 @@ Oder mit Compose, das Passwort als bcrypt-Hash in `.env`:
 ```yaml
 services:
   time:
-    image: ghcr.io/philippkuhlmann/pk95-time:1.6.0
+    image: ghcr.io/philippkuhlmann/pk95-time:1.7.0
     container_name: pk95-time
     restart: unless-stopped
     network_mode: host
@@ -244,8 +244,8 @@ Passkey-Knopf; Anmelden mit dem Passwort geht immer.
   Hash. Nach fünf Fehlversuchen von einer Adresse ist die Anmeldung 15 Minuten gesperrt. Hinter einem Reverse-Proxy
   dessen Adresse in `PK95_TRUSTED_PROXIES` eintragen, sonst gilt die Sperre für alle Besucher gemeinsam.
 - **Sitzung:** Mit „Angemeldet bleiben“ hält sie 30 Tage, auch über Neustarts und Updates (gespeichert im Datenvolume,
-  nur ein Hash des Cookies). Ohne endet sie mit dem Browser, nach 12 Stunden ohne Nutzung oder spätestens nach 7 Tagen,
-  und ein Neustart meldet ab. Das Cookie ist `HttpOnly` und `SameSite=Strict`, hinter einem HTTPS-Proxy
+  nur ein Hash des Cookies); ein neues Passwort oder ein anderer Benutzer beendet sie. Ohne endet sie mit dem Browser,
+  nach 12 Stunden ohne Nutzung oder spätestens nach 7 Tagen, und ein Neustart meldet ab. Das Cookie ist `HttpOnly` und `SameSite=Strict`, hinter einem HTTPS-Proxy
   (`X-Forwarded-Proto: https`) auch `Secure`.
 - **Passkeys:** liegen im Datenvolume (`ui-passkeys.json`, nur öffentliche Schlüssel). Anlegen und Entfernen brauchen
   das Passwort aus den letzten 15 Minuten; wer sich mit einem Passkey angemeldet hat, wird danach gefragt. Fehlversuche
@@ -260,7 +260,7 @@ Passkey-Knopf; Anmelden mit dem Passwort geht immer.
 Zum Ausprobieren ohne Proxmox, ohne chrony und ohne Einrichtung:
 
 ```bash
-docker run --rm -p 8123:8123 -e PK95_DEMO=1 ghcr.io/philippkuhlmann/pk95-time:1.6.0
+docker run --rm -p 8123:8123 -e PK95_DEMO=1 ghcr.io/philippkuhlmann/pk95-time:1.7.0
 ```
 
 Dann <http://localhost:8123> öffnen und mit Benutzer `demo`, Passwort `pk95-demo-2026` anmelden.

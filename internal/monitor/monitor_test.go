@@ -30,6 +30,10 @@ type fakeNet struct {
 	ours      map[netip.Addr]bool // sockets of our chronyd (fakeProc)
 	ensured   []netip.Addr
 	removed   []netip.Addr
+	calls     []string      // "conflict <ip>" and "ensure <ip>" in order
+	hold      time.Duration // how long a conflict check takes
+	inFlight  int           // conflict checks running now
+	parallel  int           // most conflict checks running at once
 }
 
 func newFakeNet() *fakeNet {
@@ -51,7 +55,15 @@ func (f *fakeNet) Check(_ context.Context, ip, _ string, _ []netip.Addr) netcfg.
 }
 func (f *fakeNet) Conflict(_ context.Context, _ string, a netip.Addr) (string, bool) {
 	f.mu.Lock()
+	f.calls = append(f.calls, "conflict "+a.String())
+	f.inFlight++
+	f.parallel = max(f.parallel, f.inFlight)
+	hold := f.hold
+	f.mu.Unlock()
+	time.Sleep(hold)
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.inFlight--
 	if f.conflict[a] {
 		return "bc:24:11:00:00:01", true
 	}
@@ -66,6 +78,7 @@ func (f *fakeNet) Ensure(_ context.Context, _ string, a netip.Addr, _ int) error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ensured = append(f.ensured, a)
+	f.calls = append(f.calls, "ensure "+a.String())
 	f.present[a] = true
 	return nil
 }
@@ -242,7 +255,7 @@ func newHarness(t *testing.T) *harness {
 	}}
 	m, err := New(Options{Store: st, Net: h.net, Chrony: chrony.Client{R: h.runner},
 		Paths: chrony.NewPaths(dir, filepath.Join(dir, "run")), Events: h.ev,
-		Now: func() time.Time { return h.now }})
+		Now: func() time.Time { return h.now }, BackupHold: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,6 +804,108 @@ func TestIPConflict(t *testing.T) {
 	conf, _ := os.ReadFile(h.m.o.Paths.Conf)
 	if !strings.Contains(string(conf), "port 0\n") {
 		t.Fatalf("still serving on a conflicting address:\n%s", conf)
+	}
+}
+
+// A new address is only added (and announced) after the check for another device on it; one
+// that is taken is not added at all, on saving as on start.
+func TestAddressCheckedBeforeAdding(t *testing.T) {
+	ctx := context.Background()
+	taken := netip.MustParseAddr("192.0.2.124")
+	for _, onStart := range []bool{false, true} {
+		h := newHarness(t)
+		if onStart {
+			if err := h.st.PutJSON(keyNetwork, config.Network{IPMode: "managed", IPv4: taken.String()}); err != nil {
+				t.Fatal(err)
+			}
+			m, err := New(h.m.o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.m = m
+		}
+		h.net.conflict[taken] = true
+		if onStart {
+			stopped, cancel := context.WithCancel(ctx)
+			cancel()
+			h.m.Run(stopped)
+		} else if err := h.m.SetNetwork(ctx, config.Network{IPMode: "managed", IPv4: taken.String()}); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.net.ensured) != 0 || len(h.net.calls) != 1 || h.net.calls[0] != "conflict 192.0.2.124" {
+			t.Fatalf("start %v: taken address: %v", onStart, h.net.calls)
+		}
+		if st := h.poll(time.Second); st.Server.State != "ip_conflict" {
+			t.Errorf("start %v: server = %+v", onStart, st.Server)
+		}
+
+		// once it is free it is checked first, then added
+		h.net.conflict[taken] = false
+		h.net.calls = nil
+		h.poll(conflictEvery)
+		if strings.Join(h.net.calls, ", ") != "conflict 192.0.2.124, ensure 192.0.2.124" {
+			t.Errorf("start %v: free again: %v", onStart, h.net.calls)
+		}
+	}
+}
+
+// The checks of IPv4 and IPv6 run at the same time, so a restart waits for one; an address that
+// is already there is not checked again; a check that cannot run does not stop the address.
+func TestAddressCheckOnStart(t *testing.T) {
+	h := newHarness(t)
+	n := config.Network{IPMode: "managed", IPv4: "192.0.2.124", IPv6: "2001:db8:5:1::124"}
+	if err := h.st.PutJSON(keyNetwork, n); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(h.m.o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.net.hold = 200 * time.Millisecond
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	m.Run(stopped)
+	if h.net.parallel != 2 || len(h.net.ensured) != 2 {
+		t.Fatalf("checks at once: %d, added %v", h.net.parallel, h.net.ensured)
+	}
+	h.net.calls = nil
+	m.ensureAddresses(context.Background(), nil)
+	for _, c := range h.net.calls {
+		if strings.HasPrefix(c, "conflict ") {
+			t.Errorf("present addresses checked again: %v", h.net.calls)
+		}
+	}
+}
+
+// A second backup within the pause of the first keeps chronyd stopped for its own full pause.
+func TestBackupTwice(t *testing.T) {
+	h := newHarness(t)
+	if err := h.m.BackupPrepare(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if err := h.m.BackupPrepare(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond) // the first pause is over, the second not
+	h.m.mu.Lock()
+	during := h.m.backup
+	h.m.mu.Unlock()
+	if !during {
+		t.Fatal("the first backup's timer ended the second backup")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.m.mu.Lock()
+		done := !h.m.backup
+		h.m.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("chronyd not started after the second backup")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

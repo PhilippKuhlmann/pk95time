@@ -215,6 +215,26 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// Without the rights or the programs for the check there is no conflict: the address is used.
+func TestConflictCannotCheck(t *testing.T) {
+	for _, r := range []struct {
+		out  string
+		code int
+		err  error
+	}{
+		{"arping: socket: Operation not permitted\n", 2, nil},
+		{"", -1, errors.New(`exec: "arping": executable file not found in $PATH`)},
+	} {
+		run := func(context.Context, string, ...string) (string, int, error) { return r.out, r.code, r.err }
+		s := newTestSystem(t, defaultAddrs(), run)
+		for _, a := range []string{"192.0.2.124", "2001:db8:5:1::124"} {
+			if mac, c := s.Conflict(context.Background(), "eth0", ma(a)); c {
+				t.Errorf("%s with %q: conflict %s", a, r.out, mac)
+			}
+		}
+	}
+}
+
 func TestConflictV6DADFailed(t *testing.T) {
 	s := newTestSystem(t, defaultAddrs(), nil)
 	if err := os.WriteFile(filepath.Join(s.Proc, "net", "if_inet6"),
