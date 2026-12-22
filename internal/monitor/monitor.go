@@ -61,6 +61,8 @@ type Options struct {
 	Chown     func(path string) error
 	Now       func() time.Time
 	Resolve   func(ctx context.Context, addr string) string // reverse DNS; nil uses net.DefaultResolver
+	// BackupHold: how long chronyd pauses after a backup prepare; 0 = 10 minutes.
+	BackupHold time.Duration
 }
 
 // KV keys.
@@ -93,6 +95,8 @@ type Monitor struct {
 	sources  []store.Source
 	started  time.Time
 	backup   bool
+	// backupGen counts the backups; only the timer of the latest one ends the pause.
+	backupGen int
 
 	// what the running chronyd was configured with
 	renderedServe bool
@@ -614,7 +618,7 @@ func (m *Monitor) SetNetwork(ctx context.Context, n config.Network) error {
 	if old.IPMode == "managed" {
 		m.removeManaged(ctx, old, n)
 	}
-	m.ensureAddresses(ctx)
+	m.ensureAddresses(ctx, nil)
 	return m.restart()
 }
 
@@ -683,8 +687,11 @@ func bitsFor(info netcfg.Info, a netip.Addr) int {
 	return 64
 }
 
-// ensureAddresses adds the managed addresses that are missing (and not in conflict).
-func (m *Monitor) ensureAddresses(ctx context.Context) {
+// ensureAddresses adds the managed addresses that are missing and not in conflict. A missing
+// address is first checked for another device on it (in parallel, so a restart waits for one
+// check at most), unless checked says that was just done. A check that cannot run (no rights,
+// tool missing) reports no conflict, so the address is added as before.
+func (m *Monitor) ensureAddresses(ctx context.Context, checked map[netip.Addr]bool) {
 	m.mu.Lock()
 	n := m.network
 	conflicts := make(map[string]bool, len(m.conflicts))
@@ -698,6 +705,32 @@ func (m *Monitor) ensureAddresses(ctx context.Context) {
 	info, err := m.o.Net.Info()
 	if err != nil {
 		return
+	}
+	var missing []netip.Addr
+	for _, a := range (netState{n}).addrs() {
+		if !conflicts[a.String()] && !checked[a] && !m.o.Net.Present(a) {
+			missing = append(missing, a)
+		}
+	}
+	found := make([]string, len(missing))
+	taken := make([]bool, len(missing))
+	var wg sync.WaitGroup
+	for i, a := range missing {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			found[i], taken[i] = m.o.Net.Conflict(ctx, info.Interface, a)
+		}()
+	}
+	wg.Wait()
+	for i, a := range missing {
+		if taken[i] {
+			slog.Warn("address conflict, not added", "ip", a, "mac", found[i])
+			m.mu.Lock()
+			m.conflicts[a.String()] = found[i]
+			m.mu.Unlock()
+			conflicts[a.String()] = true
+		}
 	}
 	for _, a := range (netState{n}).addrs() {
 		if conflicts[a.String()] {
@@ -771,6 +804,15 @@ func (m *Monitor) ReloadSources(ctx context.Context) error {
 
 // ---------------------------------------------------------------- backup
 
+// backupHold is how long chronyd stays stopped after a backup prepare when Core does not stop
+// the container; Options.BackupHold shortens it in tests.
+func (m *Monitor) backupHold() time.Duration {
+	if m.o.BackupHold > 0 {
+		return m.o.BackupHold
+	}
+	return 10 * time.Minute
+}
+
 // BackupPrepare checkpoints the database and stops chronyd so it writes its drift file. chronyd
 // starts again after 10 minutes if Core does not stop the container.
 func (m *Monitor) BackupPrepare() error {
@@ -779,14 +821,18 @@ func (m *Monitor) BackupPrepare() error {
 	}
 	m.mu.Lock()
 	m.backup = true
+	m.backupGen++ // a second backup within 10 minutes gets its own 10 minutes
+	gen := m.backupGen
 	m.mu.Unlock()
 	if m.proc != nil {
 		m.proc.Stop("backup")
 	}
-	time.AfterFunc(10*time.Minute, func() {
+	time.AfterFunc(m.backupHold(), func() {
 		m.mu.Lock()
-		was := m.backup
-		m.backup = false
+		was := m.backup && m.backupGen == gen
+		if was {
+			m.backup = false
+		}
 		m.mu.Unlock()
 		if was && m.proc != nil {
 			_ = m.proc.Start()
@@ -799,7 +845,7 @@ func (m *Monitor) BackupPrepare() error {
 
 // Run ensures the address, starts chronyd and polls until ctx is done.
 func (m *Monitor) Run(ctx context.Context) {
-	m.ensureAddresses(ctx)
+	m.ensureAddresses(ctx, nil)
 	if m.proc != nil {
 		if err := m.proc.Start(); err != nil {
 			slog.Error("chronyd did not start", "error", err)
@@ -894,9 +940,11 @@ func (m *Monitor) checkAddresses(ctx context.Context, now time.Time) {
 		return
 	}
 	info, _ := m.o.Net.Info()
+	checked := map[netip.Addr]bool{}
 	if n.IPMode == "managed" && checkConflict {
 		for _, a := range (netState{n}).addrs() {
 			mac, conflict := m.o.Net.Conflict(ctx, info.Interface, a)
+			checked[a] = true
 			m.mu.Lock()
 			_, had := m.conflicts[a.String()]
 			if conflict {
@@ -911,7 +959,7 @@ func (m *Monitor) checkAddresses(ctx context.Context, now time.Time) {
 			}
 		}
 	}
-	m.ensureAddresses(ctx)
+	m.ensureAddresses(ctx, checked)
 
 	// Snapshot before taking m.mu: the supervisor holds its lock while it calls Prepare, which
 	// takes m.mu, so the opposite order could deadlock.

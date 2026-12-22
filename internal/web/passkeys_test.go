@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"golang.org/x/crypto/bcrypt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -600,7 +601,8 @@ func TestRememberedSessionsPersist(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "ui-sessions.json")
 	clk := &clock{t: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)}
 	s1 := NewSessions(clk.Now)
-	if err := s1.Persist(file); err != nil {
+	s1.cost = bcrypt.MinCost
+	if err := s1.Persist(file, Credential("admin", "geheim", "")); err != nil {
 		t.Fatal(err)
 	}
 	kept, _ := s1.create("admin", true, true)
@@ -620,7 +622,8 @@ func TestRememberedSessionsPersist(t *testing.T) {
 
 	clk.add(20 * 24 * time.Hour) // longer than idle and the 7 days of a normal session
 	s2 := NewSessions(clk.Now)
-	if err := s2.Persist(file); err != nil {
+	s2.cost = bcrypt.MinCost
+	if err := s2.Persist(file, Credential("admin", "geheim", "")); err != nil {
 		t.Fatal(err)
 	}
 	if ss := s2.lookup(req(kept)); ss == nil || ss.user != "admin" || !ss.confirmed.IsZero() {
@@ -632,5 +635,62 @@ func TestRememberedSessionsPersist(t *testing.T) {
 	clk.add(11 * 24 * time.Hour)
 	if s2.lookup(req(kept)) != nil {
 		t.Error("remembered session older than 30 days")
+	}
+}
+
+// Remembered sessions end when the password or the user changes; the file holds neither.
+func TestRememberedSessionsNewPassword(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "ui-sessions.json")
+	hash, _ := bcrypt.GenerateFromPassword([]byte("geheim"), bcrypt.MinCost)
+	req := func(token string) *http.Request {
+		r, _ := http.NewRequest("GET", "/", nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: token})
+		return r
+	}
+	start := func(cred string) *Sessions {
+		s := NewSessions(nil)
+		s.cost = bcrypt.MinCost
+		if err := s.Persist(file, cred); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, c := range []struct {
+		name, before, after string
+		kept                bool
+	}{
+		{"same password", Credential("admin", "geheim", ""), Credential("admin", "geheim", ""), true},
+		{"new password", Credential("admin", "geheim", ""), Credential("admin", "neu-geheim", ""), false},
+		{"new user", Credential("admin", "geheim", ""), Credential("chef", "geheim", ""), false},
+		{"same hash", Credential("admin", "", string(hash)), Credential("admin", "", string(hash)), true},
+		{"hash instead of the password", Credential("admin", "geheim", ""), Credential("admin", "", string(hash)), false},
+	} {
+		os.Remove(file)
+		token, _ := start(c.before).create("admin", true, true)
+		raw, _ := os.ReadFile(file)
+		if strings.Contains(string(raw), "geheim") || strings.Contains(string(raw), string(hash)) {
+			t.Fatalf("%s: the file has the password: %s", c.name, raw)
+		}
+		s := start(c.after)
+		if got := s.lookup(req(token)) != nil; got != c.kept {
+			t.Errorf("%s: session kept %v", c.name, got)
+		}
+		if again := start(c.after); (again.lookup(req(token)) != nil) != c.kept {
+			t.Errorf("%s: after the next restart", c.name)
+		}
+	}
+
+	// a file from before 1.7.0 (a plain list, no credential) is not loaded
+	old := `[{"key":"` + strings.Repeat("ab", 32) + `","user":"admin","csrf":"x","created":"` +
+		time.Now().UTC().Format(time.RFC3339) + `"}]`
+	if err := os.WriteFile(file, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := start(Credential("admin", "geheim", ""))
+	if len(s.sessions) != 0 {
+		t.Errorf("sessions of the old file loaded: %d", len(s.sessions))
+	}
+	if raw, _ := os.ReadFile(file); strings.Contains(string(raw), strings.Repeat("ab", 32)) {
+		t.Errorf("the old sessions are still in the file: %s", raw)
 	}
 }

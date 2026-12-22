@@ -224,12 +224,12 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	addr := h.clientAddr(r)
-	if wait := h.c.Sessions.locked(addr); wait > 0 {
+	wait, _ := h.c.Sessions.attempt(addr)
+	if wait > 0 {
 		h.renderLogin(w, r, http.StatusTooManyRequests, username, lockedMessage(wait), remember)
 		return
 	}
 	if !h.checkCredentials(username, r.PostForm.Get("password")) {
-		h.c.Sessions.failed(addr)
 		slog.Warn("web: failed login", "addr", addr)
 		h.renderLogin(w, r, http.StatusUnauthorized, username, "Benutzername oder Passwort ist falsch.", remember)
 		return

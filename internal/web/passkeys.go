@@ -344,16 +344,17 @@ func (h *Handler) passkeyLogin(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: passkeyCookie, Path: "/login", MaxAge: -1, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, Secure: secure(r)})
 	addr := h.clientAddr(r)
-	if wait := h.c.Sessions.locked(addr); wait > 0 {
+	wait, undo := h.c.Sessions.attempt(addr)
+	if wait > 0 {
 		jsonError(w, http.StatusTooManyRequests, lockedMessage(wait))
 		return
 	}
 	body, ok := readBody(w, r)
 	if !ok {
+		undo() // nothing was checked
 		return
 	}
 	fail := func(msg string) {
-		h.c.Sessions.failed(addr)
 		slog.Warn("web: failed passkey login", "addr", addr)
 		jsonError(w, http.StatusUnprocessableEntity, msg)
 	}
@@ -486,20 +487,22 @@ func (h *Handler) account(w http.ResponseWriter, r *http.Request) {
 // POST /account/confirm {password}
 func (h *Handler) confirmPassword(w http.ResponseWriter, r *http.Request) {
 	addr := h.clientAddr(r)
-	if wait := h.c.Sessions.locked(addr); wait > 0 {
+	wait, undo := h.c.Sessions.attempt(addr)
+	if wait > 0 {
 		jsonError(w, http.StatusTooManyRequests, lockedMessage(wait))
 		return
 	}
 	body, ok := readBody(w, r)
 	if !ok {
+		undo() // nothing was checked
 		return
 	}
 	if !h.checkPassword(body.Password) {
-		h.c.Sessions.failed(addr)
 		slog.Warn("web: wrong password on confirm", "addr", addr)
 		jsonError(w, http.StatusUnprocessableEntity, msgWrongPassword)
 		return
 	}
+	undo()
 	h.c.Sessions.confirm(r)
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"golang.org/x/crypto/bcrypt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -67,6 +68,9 @@ type Sessions struct {
 	failures map[string][]time.Time
 	pending  map[[32]byte]*challenge // passkey logins, by SHA-256 of their cookie value
 	file     string                  // remembered sessions, "" = memory only
+	// credential: bcrypt of the user and password the remembered sessions belong to
+	credential string
+	cost       int // bcrypt cost of credential; 0 = bcrypt.DefaultCost (tests set less)
 }
 
 // NewSessions returns an empty store; now defaults to time.Now.
@@ -86,25 +90,67 @@ type savedSession struct {
 	Created time.Time `json:"created"`
 }
 
+// sessionFile is ui-sessions.json. Credential is a bcrypt hash of the user and password the
+// sessions were made with (see Credential): after a change of either they are not loaded.
+type sessionFile struct {
+	Credential string         `json:"credential"`
+	Sessions   []savedSession `json:"sessions"`
+}
+
+// Credential is what remembered sessions are bound to: the user and the configured password
+// (its bcrypt hash if PK95_UI_PASSWORD_HASH is set, as that one wins).
+func Credential(user, password, passwordHash string) string {
+	secret := "password:" + password
+	if passwordHash != "" {
+		secret = "hash:" + passwordHash
+	}
+	return user + "\x00" + secret
+}
+
+// credentialKey shortens the credential for bcrypt, which reads at most 72 bytes.
+func credentialKey(credential string) []byte {
+	sum := sha256.Sum256([]byte("pk95time-sessions\x00" + credential))
+	return []byte(hex.EncodeToString(sum[:]))
+}
+
 // Persist loads the remembered sessions from path (a missing file is no error) and keeps the
-// file current from now on.
-func (s *Sessions) Persist(path string) error {
+// file current from now on. Sessions made with another credential are dropped, so a new password
+// ends them; so are those of a file without one (before 1.7.0).
+func (s *Sessions) Persist(path, credential string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.file = path
 	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	var file sessionFile
+	if err == nil && json.Unmarshal(b, &file) != nil {
+		file = sessionFile{} // the old format, a plain list: no credential, dropped
+	}
+	key := credentialKey(credential)
+	same := file.Credential != "" && bcrypt.CompareHashAndPassword([]byte(file.Credential), key) == nil
+	if same {
+		s.credential = file.Credential
+	} else {
+		cost := s.cost
+		if cost == 0 {
+			cost = bcrypt.DefaultCost
+		}
+		h, err := bcrypt.GenerateFromPassword(key, cost)
+		if err != nil {
+			return err
+		}
+		s.credential = string(h)
+	}
+	if !same {
+		if len(file.Sessions) > 0 || err == nil {
+			s.saveLocked() // the dropped sessions leave the file, with the new credential
+		}
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	var saved []savedSession
-	if err := json.Unmarshal(b, &saved); err != nil {
-		return err
-	}
 	now := s.now()
-	for _, v := range saved {
+	for _, v := range file.Sessions {
 		raw, err := hex.DecodeString(v.Key)
 		if err != nil || len(raw) != 32 || v.CSRF == "" {
 			continue
@@ -128,7 +174,7 @@ func (s *Sessions) saveLocked() {
 			saved = append(saved, savedSession{Key: hex.EncodeToString(k[:]), User: v.user, CSRF: v.csrf, Created: v.created})
 		}
 	}
-	b, _ := json.Marshal(saved)
+	b, _ := json.Marshal(sessionFile{Credential: s.credential, Sessions: saved})
 	if err := writeFile(s.file, b); err != nil {
 		slog.Error("web: saving the sessions", "error", err)
 	}
@@ -423,25 +469,39 @@ func (h *Handler) clientAddr(r *http.Request) string {
 	return visitor.String()
 }
 
-// locked reports how long the address still has to wait before the next login, 0 if it may try.
-func (s *Sessions) locked(addr string) time.Duration {
+// attempt counts a login attempt of the address before the credentials are checked, so attempts
+// sent at the same time cannot all pass. It returns how long the address still has to wait
+// (0: the attempt is counted) and, for a correct password or passkey, the function that takes
+// the attempt back.
+func (s *Sessions) attempt(addr string) (time.Duration, func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	recent := s.recentLocked(addr, now)
-	if len(recent) < loginFailures {
-		return 0
+	if len(recent) >= loginFailures {
+		return recent[len(recent)-loginFailures].Add(loginWindow).Sub(now), nil
 	}
-	return recent[len(recent)-loginFailures].Add(loginWindow).Sub(now)
+	s.failures[addr] = append(recent, now)
+	s.trimLocked(now)
+	return 0, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		list := s.failures[addr]
+		for i := len(list) - 1; i >= 0; i-- {
+			if list[i].Equal(now) {
+				s.failures[addr] = append(list[:i:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(s.failures[addr]) == 0 {
+			delete(s.failures, addr)
+		}
+	}
 }
 
-// failed counts a failed login of the address.
-func (s *Sessions) failed(addr string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	s.failures[addr] = append(s.recentLocked(addr, now), now)
-	if len(s.failures) > 10000 { // forget addresses whose window has passed
+// trimLocked forgets addresses whose window has passed once there are many.
+func (s *Sessions) trimLocked(now time.Time) {
+	if len(s.failures) > 10000 {
 		for a := range s.failures {
 			s.recentLocked(a, now)
 		}

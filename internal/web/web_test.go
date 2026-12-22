@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -454,5 +455,65 @@ func TestLoginDrawing(t *testing.T) {
 	plans, err := files.ReadDir("ui/plans")
 	if err != nil || len(plans) != 2 {
 		t.Errorf("only Time's own drawings are shipped: %v %v", plans, err)
+	}
+}
+
+// Logins sent at the same moment count before the slow password check, so they cannot get past
+// the limit together; correct passwords use up nothing.
+func TestLoginLockoutConcurrent(t *testing.T) {
+	hash, _ := bcrypt.GenerateFromPassword([]byte(password), 6) // slow enough that the requests overlap
+	srv := newServer(t, Config{PasswordHash: string(hash)})
+	const n = 20
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for range n {
+		c := browser(t)
+		_, page, _ := fetch(t, c, "GET", srv.URL+"/login", nil, nil)
+		form := url.Values{"csrf_token": {match(t, csrfField, page)}, "username": {"admin"}, "password": {"falsch"}}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			code, _, _ := fetch(t, c, "POST", srv.URL+"/login", strings.NewReader(form.Encode()),
+				map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+			codes <- code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	count := map[int]int{}
+	for c := range codes {
+		count[c]++
+	}
+	if count[http.StatusUnauthorized] != loginFailures || count[http.StatusTooManyRequests] != n-loginFailures {
+		t.Fatalf("answers: %v, want %d checked passwords", count, loginFailures)
+	}
+}
+
+func TestCorrectPasswordUsesNoAttempts(t *testing.T) {
+	srv := newServer(t, Config{Password: password})
+	for i := range 2 * loginFailures {
+		if code, _ := login(t, browser(t), srv.URL, "admin", password); code != http.StatusSeeOther {
+			t.Fatalf("login %d: %d", i+1, code)
+		}
+	}
+	c := browser(t)
+	if code, _ := login(t, c, srv.URL, "admin", password); code != http.StatusSeeOther {
+		t.Fatal("login")
+	}
+	_, page, _ := fetch(t, c, "GET", srv.URL+"/account", nil, nil)
+	h := map[string]string{"Content-Type": "application/json", "X-CSRF-Token": match(t, csrfMeta, page)}
+	for i := range 2 * loginFailures {
+		if code, body, _ := fetch(t, c, "POST", srv.URL+"/account/confirm", strings.NewReader(`{"password":"`+password+`"}`), h); code != http.StatusNoContent {
+			t.Fatalf("confirm %d: %d %s", i+1, code, body)
+		}
+	}
+	// wrong ones still count: four, then the correct one, then one more wrong is the fifth
+	for range loginFailures - 1 {
+		fetch(t, c, "POST", srv.URL+"/account/confirm", strings.NewReader(`{"password":"falsch"}`), h)
+	}
+	fetch(t, c, "POST", srv.URL+"/account/confirm", strings.NewReader(`{"password":"`+password+`"}`), h)
+	fetch(t, c, "POST", srv.URL+"/account/confirm", strings.NewReader(`{"password":"falsch"}`), h)
+	if code, _, _ := fetch(t, c, "POST", srv.URL+"/account/confirm", strings.NewReader(`{"password":"`+password+`"}`), h); code != http.StatusTooManyRequests {
+		t.Errorf("after %d wrong passwords: %d", loginFailures, code)
 	}
 }
