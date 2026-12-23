@@ -264,6 +264,13 @@ type chartData struct {
 	Unit       string        `json:"unit,omitempty"`
 	Labels     []string      `json:"labels"`
 	Series     []chartSeries `json:"series"`
+	Extra      *chartExtra   `json:"extra,omitempty"`
+}
+
+// chartExtra: one more number per point, shown on hover and in the table, not drawn.
+type chartExtra struct {
+	Name   string    `json:"name"`
+	Values []float64 `json:"values"`
 }
 
 type chartSeries struct {
@@ -274,9 +281,10 @@ type chartSeries struct {
 
 func value(v float64) *float64 { return &v }
 
-// makeOffsetChart: the offset of the host clock over time. The design's line chart starts at 0,
-// so it shows the size of the offset (MISSING BLOCK: lines with negative values); points without
-// a time source are the yellow series. Below 1 ms the unit is µs.
+// makeOffsetChart: the offset of the host clock over time with its sign (positive: the clock is
+// ahead). Points without a time source are the yellow series and leave a gap in the blue one, so
+// each time has its value in exactly one series (the chart draws the first series on top: an
+// overlapping yellow line would be hidden). Below 1 ms the unit is µs.
 func makeOffsetChart(points []offsetPoint, rng string) chartData {
 	top := 0.0
 	for _, p := range points {
@@ -287,17 +295,18 @@ func makeOffsetChart(points []offsetPoint, rng string) chartData {
 		unit, scale = "µs", 1000
 	}
 	c := chartData{Type: "lines", Label: "Abweichung der Uhr im Zeitverlauf", LabelsName: "Zeit", Unit: unit}
-	all := chartSeries{Name: "Abweichung", Color: "blue"}
+	all := chartSeries{Name: "Mit Zeitquelle", Color: "blue"}
 	bad := chartSeries{Name: "Ohne Zeitquelle", Color: "yellow"}
 	anyBad := false
 	for _, p := range points {
-		v := value(math.Round(math.Abs(p.OffsetMS)*scale*100) / 100)
+		v := value(math.Round(p.OffsetMS*scale*100) / 100)
 		c.Labels = append(c.Labels, pointLabel(p.At, rng))
-		all.Values = append(all.Values, v)
 		if p.State != "synced" {
+			all.Values = append(all.Values, nil)
 			bad.Values = append(bad.Values, v)
 			anyBad = true
 		} else {
+			all.Values = append(all.Values, v)
 			bad.Values = append(bad.Values, nil)
 		}
 	}
@@ -313,13 +322,16 @@ func makeRequestsChart(points []requestPoint, rng string) chartData {
 	c := chartData{Type: "bars", Label: "NTP-Anfragen im Zeitverlauf", LabelsName: "Zeit"}
 	answered := chartSeries{Name: "Beantwortet", Color: "blue"}
 	refused := chartSeries{Name: "Abgewiesen", Color: "red"}
+	clients := &chartExtra{Name: "Clients"}
 	for _, p := range points {
 		requests := float64(max(0, p.Requests))
 		dropped := math.Min(requests, float64(max(0, p.Dropped)))
 		c.Labels = append(c.Labels, pointLabel(p.At, rng))
 		answered.Values = append(answered.Values, value(requests-dropped))
 		refused.Values = append(refused.Values, value(dropped))
+		clients.Values = append(clients.Values, float64(p.Clients))
 	}
 	c.Series = []chartSeries{answered, refused}
+	c.Extra = clients
 	return c
 }

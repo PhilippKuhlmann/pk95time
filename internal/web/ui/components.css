@@ -84,8 +84,10 @@
 .pk-panel--flush > .pk-panel__head { margin: 0; padding: var(--pk-space-3) var(--pk-space-4); border-bottom: 1px solid var(--pk-line); }
 .pk-panel__title { font-size: var(--pk-text-section); font-weight: 700; }
 .pk-panel__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--pk-space-3); padding: var(--pk-space-3) var(--pk-space-4); border-top: 1px solid var(--pk-line); color: var(--pk-muted); }
-.pk-stack { display: grid; gap: var(--pk-space-3); min-width: 0; }
+.pk-stack { display: grid; align-content: start; gap: var(--pk-space-3); min-width: 0; }
 .pk-stack > * { min-width: 0; }
+/* Aufzählung in einer Karte oder einem Hinweis */
+.pk-bullets { display: grid; gap: var(--pk-space-1); padding-left: 20px; list-style: disc; }
 .pk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--pk-min, 320px)), 1fr)); gap: var(--pk-space-3); }
 .pk-grid > * { min-width: 0; }
 
@@ -190,6 +192,9 @@ textarea.pk-input { display: block; min-height: 84px; max-height: 50dvh; resize:
 .pk-inputwrap { position: relative; }
 .pk-inputwrap > .pk-iconbtn { position: absolute; top: 5px; right: 5px; }
 .pk-inputwrap > .pk-input { padding-right: 44px; }
+/* Feld mit Knopf daneben, zum Beispiel "Prüfen". Auf schmalem Platz rutscht der Knopf darunter. */
+.pk-inputrow { display: flex; flex-wrap: wrap; gap: var(--pk-space-2); }
+.pk-inputrow > :first-child { flex: 1 1 200px; min-width: 0; }
 .pk-search { position: relative; display: block; width: 100%; max-width: 288px; }
 .pk-search .pk-icon { position: absolute; left: 10px; top: 50%; width: 16px; height: 16px; margin-top: -8px; stroke-width: 2; color: var(--pk-muted); pointer-events: none; }
 .pk .pk-search .pk-input { min-height: 38px; padding: 6px 12px 6px 34px; font-size: var(--pk-text); }
@@ -345,6 +350,7 @@ textarea.pk-input { display: block; min-height: 84px; max-height: 50dvh; resize:
 .pk-chart svg { display: block; width: 100%; overflow: visible; }
 .pk-chart text { fill: var(--pk-muted); font: 12px var(--pk-font); font-variant-numeric: tabular-nums; }
 .pk-chart__grid { stroke: var(--pk-line); }
+.pk-chart__grid--zero { stroke: var(--pk-muted); }
 .pk-chart__hit { fill: transparent; }
 .pk-chart__cross { stroke: var(--pk-faint); opacity: 0; }
 .pk-chart__line { fill: none; stroke: var(--pk-series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
@@ -363,6 +369,10 @@ textarea.pk-input { display: block; min-height: 84px; max-height: 50dvh; resize:
 .pk-command pre { flex: 1; min-width: 0; padding: 4px 0; overflow-x: auto; font: 13px/1.6 var(--pk-mono); font-variant-ligatures: none; }
 .pk .pk-command .pk-iconbtn { color: #8ecdff; }
 .pk .pk-command .pk-iconbtn:hover { background: #1b4176; color: #fff; }
+/* Wert mit Kopierknopf direkt daneben, im Text, in einer Liste oder Tabelle. Die Zeile wird davon nicht höher. */
+.pk-copyvalue { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: bottom; }
+.pk-copyvalue > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.pk-copyvalue > .pk-iconbtn { flex: none; margin-block: -6px; }
 
 /* ---- Dialog ---- */
 .pk-dialog { width: min(512px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); margin: auto; padding: 0; border: 1px solid var(--pk-line); border-radius: var(--pk-radius-panel); background: var(--pk-panel); color: var(--pk-ink); box-shadow: var(--pk-shadow-dialog); overflow: hidden; }
@@ -423,6 +433,7 @@ textarea.pk-input { display: block; min-height: 84px; max-height: 50dvh; resize:
 .pk-main > * { min-width: 0; }
 .pk-pagehead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 0 4px; }
 .pk-pagehead h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: var(--pk-text-title); font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.pk-pagehead > :first-child { flex: 1 1 320px; min-width: 0; }
 .pk-pagehead p { margin-top: 2px; color: var(--pk-muted); }
 .pk-back { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
 .pk .pk-back { color: var(--pk-muted); }

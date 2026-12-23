@@ -30,7 +30,7 @@
 
 {{/* a value with its copy button: dict "Value" "Mono" */}}
 {{define "copy"}}
-<span class="tm-copy"><span{{if .Mono}} class="pk-mono"{{end}}>{{.Value}}</span><button type="button" class="pk-iconbtn" data-pk-copy="{{.Value}}" data-pk-tip="Kopieren" aria-label="{{.Value}} kopieren">{{icon "copy"}}</button></span>
+<span class="pk-copyvalue"><span{{if .Mono}} class="pk-mono"{{end}}>{{.Value}}</span><button type="button" class="pk-iconbtn" data-pk-copy="{{.Value}}" data-pk-tip="Kopieren" aria-label="{{.Value}} kopieren">{{icon "copy"}}</button></span>
 {{end}}
 
 {{/* a command to copy: dict "Text" "Caption" */}}
@@ -60,10 +60,12 @@
     {{- range $f := .Families}}
     <div class="pk-field">
         <label class="pk-label{{if eq $f.Key "ipv4"}} pk-label--required{{end}}" for="tm-{{$f.Key}}">{{$f.Title}}</label>
-        {{- /* MISSING BLOCK: field with a button beside it (tm-fieldrow in static/time.css) */}}
-        <div class="tm-fieldrow">
-            <input class="pk-input pk-mono" id="tm-{{$f.Key}}" name="{{$f.Key}}" type="text" autocomplete="off" spellcheck="false" placeholder="{{$f.Placeholder}}" data-mode-field="managed">
-            <select class="pk-input pk-mono" name="{{$f.Key}}" aria-label="{{$f.Title}}" data-mode-field="existing" hidden disabled></select>
+        {{- /* the text field (mode managed) and the select (mode existing) share the stretching first place */}}
+        <div class="pk-inputrow">
+            <div>
+                <input class="pk-input pk-mono" id="tm-{{$f.Key}}" name="{{$f.Key}}" type="text" autocomplete="off" spellcheck="false" placeholder="{{$f.Placeholder}}" data-mode-field="managed">
+                <select class="pk-input pk-mono" name="{{$f.Key}}" aria-label="{{$f.Title}}" data-mode-field="existing" hidden disabled></select>
+            </div>
             <button type="button" class="pk-btn pk-btn--plain" data-ip-check="{{$f.Key}}">Prüfen</button>
         </div>
         {{template "err" $f.Key}}

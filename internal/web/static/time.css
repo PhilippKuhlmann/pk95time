@@ -1,19 +1,7 @@
 /*
- * PK95 Time: the few things the PK95 Design blocks do not cover yet. Colours only via var(--pk-…).
- * Each "MISSING BLOCK" belongs in ~/code/pk95design first; until then it lives here.
+ * PK95 Time: the little the PK95 Design blocks leave to the app. Colours only via var(--pk-…).
  */
 
 /* Spacing between the parts of a panel (intro text, form, list) and around content of a flush panel */
 .tm-gap { margin-top: var(--pk-space-3); }
 .tm-pad { padding: var(--pk-space-4); }
-
-/* MISSING BLOCK: a field with a button beside it ("Prüfen", "Testen"); wraps below on narrow screens */
-.tm-fieldrow { display: flex; flex-wrap: wrap; gap: var(--pk-space-2); }
-.tm-fieldrow > .pk-input, .tm-fieldrow > .pk-combo { flex: 1 1 220px; min-width: 0; }
-
-/* MISSING BLOCK: a value in running text or a table with its copy button right beside it */
-.tm-copy { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: middle; }
-.tm-copy > span { overflow-wrap: anywhere; }
-
-/* MISSING BLOCK: a bulleted list inside a panel or note */
-.tm-list { display: grid; gap: var(--pk-space-1); margin-top: var(--pk-space-1); padding-left: 20px; list-style: disc; }

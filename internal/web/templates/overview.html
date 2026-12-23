@@ -40,7 +40,7 @@
         <p class="pk-muted">Noch keine Messwerte. Der erste kommt eine Minute nach dem Start.</p>
         {{- else}}
         <div class="pk-chart" data-pk-chart><script type="application/json">{{$d.Chart}}</script></div>
-        <p class="pk-help">Gezeigt wird, wie weit die Uhr des Proxmox-Hosts abweicht, ohne Vorzeichen; ob sie vor- oder nachgeht, steht unten bei „Uhr des Proxmox-Hosts“. Gelb: ohne Zeitquelle (lokale Uhr oder nicht synchron).</p>
+        <p class="pk-help">Positiv: die Uhr des Proxmox-Hosts geht vor. Gelb: Zeiten ohne Zeitquelle (lokale Uhr oder nicht synchron).</p>
         {{- end}}
     </section>
 

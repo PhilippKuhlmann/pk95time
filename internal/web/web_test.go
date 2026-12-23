@@ -648,3 +648,19 @@ func TestErrorPages(t *testing.T) {
 		}
 	}
 }
+
+// The offset chart keeps the sign (the design's lines go below 0) and marks times without a time
+// source; the requests chart carries the number of clients per bar as "extra".
+func TestChartData(t *testing.T) {
+	c := makeOffsetChart([]offsetPoint{{At: 1, OffsetMS: 0.412, State: "synced"}, {At: 2, OffsetMS: -0.25, State: "local"}}, "24h")
+	if c.Unit != "µs" || len(c.Series) != 2 || *c.Series[0].Values[0] != 412 || c.Series[0].Values[1] != nil {
+		t.Fatalf("offset chart: %+v", c)
+	}
+	if c.Series[1].Name != "Ohne Zeitquelle" || c.Series[1].Values[0] != nil || *c.Series[1].Values[1] != -250 {
+		t.Errorf("points without a source: %+v", c.Series[1])
+	}
+	r := makeRequestsChart([]requestPoint{{At: 1, Requests: 10, Dropped: 3, Clients: 4}}, "24h")
+	if *r.Series[0].Values[0] != 7 || *r.Series[1].Values[0] != 3 || r.Extra == nil || r.Extra.Name != "Clients" || r.Extra.Values[0] != 4 {
+		t.Errorf("requests chart: %+v %+v", r.Series, r.Extra)
+	}
+}

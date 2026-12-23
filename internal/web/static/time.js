@@ -38,8 +38,9 @@
     const csrf = () => $('meta[name="csrf-token"]')?.content || $('input[name="csrf_token"]')?.value || '';
 
     // api: JSON in and out. Without a connection the design's notice appears; an expired
-    // session (401) goes to the login.
-    async function api(path, { method = 'GET', body } = {}) {
+    // session (401) goes to the login, or with unsaved input shows a notice (loggedOut). Signed in
+    // again in another tab, a refused write fetches the new CSRF token and is sent once more.
+    async function api(path, { method = 'GET', body, again = false } = {}) {
         const headers = { Accept: 'application/json', 'X-CSRF-Token': csrf() };
         if (body !== undefined) headers['Content-Type'] = 'application/json';
         let res;
@@ -52,9 +53,68 @@
         const text = await res.text();
         let data = null;
         try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-        if (res.status === 401 && !path.startsWith('/login')) location.href = '/login';
+        if (res.status === 401 && !path.startsWith('/login')) loggedOut();
+        if (res.status === 403 && method !== 'GET' && !again && !path.startsWith('/login') && await freshToken()) {
+            return api(path, { method, body, again: true });
+        }
+        if (res.ok) $('[data-logged-out]')?.remove();
         if (!res.ok) throw new ApiError(res.status, (data && typeof data === 'object' && (data.error || data.message)) || 'Fehler ' + res.status + '.', data);
         return data;
+    }
+
+    // ------------------------------------------------------------------ unsaved changes
+
+    // the forms of a page that note their unsaved changes (the source dialog has pk95-ui's own)
+    const formKinds = ['data-network-form', 'data-server-form', 'data-settings-form', 'data-dns-form', 'data-passkey-add', 'data-passkey-confirm'];
+    function formKey(form) {
+        const kind = formKinds.find((k) => form.hasAttribute(k));
+        if (!kind) return null;
+        const v = form.getAttribute(kind);
+        return '[' + kind + (v ? '="' + v + '"' : '') + ']';
+    }
+    for (const name of ['input', 'change']) {
+        document.addEventListener(name, (e) => {
+            const form = e.target.closest?.('[data-page] form');
+            if (form && formKey(form)) form.dataset.dirty = '1';
+        });
+    }
+    document.addEventListener('reset', (e) => { if (e.target.dataset) delete e.target.dataset.dirty; });
+    const saved = (form) => { delete form.dataset.dirty; };
+    const wizardOpen = (root = document) => !!$('[data-wizard]:not([hidden])', root);
+    const unsaved = () => !!document.querySelector('[data-page] form[data-dirty], dialog[open][data-dirty]');
+
+    // loggedOut: the session is gone (a restart, idle too long). With unsaved input the page stays
+    // and says so, the login opens beside it; otherwise straight to the login.
+    function loggedOut() {
+        if (!unsaved()) {
+            location.href = '/login';
+            return;
+        }
+        if ($('[data-logged-out]')) return;
+        const note = document.createElement('div');
+        note.className = 'pk-note pk-note--red';
+        note.setAttribute('role', 'alert');
+        note.dataset.loggedOut = '';
+        note.innerHTML = '<div><b>Du bist abgemeldet</b>Kopiere deine Eingaben und melde dich neu an.</div>' +
+            '<a class="pk-btn pk-btn--plain pk-btn--small" href="/login" target="_blank" rel="noopener">Neu anmelden</a>';
+        ($('dialog[open] .pk-dialog__body') || $('[data-page]'))?.prepend(note);
+    }
+
+    // freshToken: the CSRF token of the current session (after signing in again in another tab);
+    // true when it changed.
+    async function freshToken() {
+        try {
+            const res = await fetch(location.pathname, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+            if (!res.ok || res.redirected) return false;
+            const token = new DOMParser().parseFromString(await res.text(), 'text/html').querySelector('meta[name="csrf-token"]')?.content;
+            const meta = $('meta[name="csrf-token"]');
+            if (!token || !meta || token === meta.content) return false;
+            meta.content = token;
+            $$('input[name="csrf_token"]').forEach((i) => { i.value = token; });
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     // busy: the button turns busy while fn runs (site/bausteine/knoepfe.html → Beschäftigt).
@@ -136,7 +196,7 @@
             if (loading === ctl) loading = null;
         }
         if (res.redirected && new URL(res.url).pathname === '/login') {
-            location.href = '/login';
+            loggedOut();
             return;
         }
         if (res.status >= 500) ui().checkConnection();
@@ -149,8 +209,18 @@
         const active = document.activeElement;
         const id = active && now.contains(active) ? active.id : '';
         const sel = id && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
+        // unsaved forms move into the new page as they are (values, errors, listeners)
+        const keep = $$('form[data-dirty]', now).map((f) => [formKey(f), f]).filter(([k]) => k);
+        const wizard = wizardOpen(now);
         document.title = doc.title;
         now.replaceWith(document.adoptNode(next));
+        for (const [key, form] of keep) $(key, next)?.replaceWith(form);
+        if (wizard && keep.some(([k]) => k === '[data-network-form]')) {
+            const w = $('[data-wizard]', next);
+            if (w) w.hidden = false;
+            const view = $('[data-network-view]', next);
+            if (view) view.hidden = true;
+        }
         for (const [table, index, dir] of sorted) {
             const th = document.getElementById(table)?.tHead?.rows[0]?.cells[index];
             const button = th?.querySelector('button');
@@ -169,9 +239,10 @@
         scheduleRefresh();
     }
 
-    // pageBusy: a dialog, a hidden tab or a focused field: no refresh now.
+    // pageBusy: a dialog, the open wizard, unsaved input, a hidden tab or a focused field: the page
+    // is not replaced by itself now.
     function pageBusy() {
-        if (document.hidden || document.querySelector('dialog[open]')) return true;
+        if (document.hidden || document.querySelector('dialog[open]') || wizardOpen() || unsaved()) return true;
         const a = document.activeElement;
         return !!(a && a.closest('[data-page]') && a.matches('input, select, textarea, .pk-combo *'));
     }
@@ -184,7 +255,7 @@
         refreshTimer = setTimeout(() => (pageBusy() ? scheduleRefresh() : swap()), seconds * 1000);
     }
 
-    document.addEventListener('pk-online', () => swap());
+    document.addEventListener('pk-online', () => { if (!pageBusy()) swap(); });
     window.addEventListener('popstate', () => swap());
 
     // the period switchers: one query parameter, then swap (site/bausteine/navigation.html → Umschalter)
@@ -334,6 +405,7 @@
                 }
                 if (bad) return;
                 await api('/api/network', { method: 'PUT', body: { ip_mode: mode, ipv4, ipv6, dns_name: dns } });
+                saved(form);
                 const changed = current.ipv4 !== ipv4 || current.ipv6 !== ipv6 || current.ip_mode !== mode;
                 toast('success', changed
                     ? 'Adresse gespeichert. chronyd startet neu, nach wenigen Sekunden antwortet der Zeitserver auf ' + ipv4 + '.'
@@ -385,6 +457,7 @@
             try {
                 const answer = await api('/api/server', { method: 'PUT', body: serverBody(form, section) });
                 showServer(form, section, answer);
+                saved(form);
                 toast('success', serverNotices[section] + (answer.restarted ? ' chronyd wurde neu gestartet.' : ''));
             } catch (e) { fail(e, form, (k) => k.replace(/^(allow|deny)\.\d+$/, '$1')); }
         });
@@ -399,6 +472,7 @@
                 const v = await api('/api/settings', { method: 'PUT', body });
                 for (const k of settingKeys) if (v[k] !== undefined) form.elements[k].value = v[k];
                 form.elements.resolve_client_names.checked = !!v.resolve_client_names;
+                saved(form);
                 toast('success', 'Einstellungen gespeichert.');
             } catch (e) { fail(e, form); }
         });
@@ -411,6 +485,7 @@
             try {
                 const n = await api('/api/network');
                 await api('/api/network', { method: 'PUT', body: { ip_mode: n.ip_mode || 'managed', ipv4: n.ipv4 || '', ipv6: n.ipv6 || '', dns_name: name } });
+                saved(form);
                 toast('success', name === '' ? 'DNS-Name entfernt.' : 'DNS-Name gespeichert.');
                 swap();
             } catch (e) { fail(e, form); }
@@ -432,8 +507,16 @@
         if (!wizard) return;
         wizard.hidden = !open;
         $('[data-network-view]').hidden = open;
-        if (open) $('select, input:not([disabled])', wizard)?.focus();
-        else swap(); // back to the saved values
+        if (open) {
+            $('select, input:not([disabled])', wizard)?.focus();
+            return;
+        }
+        // "Abbrechen": the wizard's input goes, the other cards keep theirs (swap keeps unsaved forms)
+        const form = $('[data-network-form]', wizard);
+        if (form) saved(form);
+        wizard.hidden = true;
+        $('[data-network-view]').hidden = false;
+        swap();
     }
 
     // ------------------------------------------------------------------ Zeitquellen (Sources.php)

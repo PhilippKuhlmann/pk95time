@@ -245,7 +245,8 @@
 
   /* ---- Diagramm: <div class="pk-chart" data-pk-chart><script type="application/json">{…}</script></div> ----
    * { type: 'bars' | 'lines', label, labels: […], unit, max,
-   *   series: [{ name, color: 'blue' | 'green' | 'yellow' | 'red' | 'gray', values: [Zahl oder null] }] } */
+   *   series: [{ name, color: 'blue' | 'green' | 'yellow' | 'red' | 'gray', values: [Zahl oder null] }],
+   *   extra: { name, values: [Zahl oder Text oder null] } }   steht beim Zeigen und in der Tabelle, wird nicht gezeichnet */
   // Reihenfolge im Stapel von unten: Blau und Grau trennen Grün von Rot (Rot-Grün-Schwäche).
   var STACK = ['green', 'blue', 'gray', 'yellow', 'red'];
   function svg(tag, attributes, text) {
@@ -257,20 +258,23 @@
   function known(value) { return typeof value === 'number' && isFinite(value); }
   function seriesColor(color) { return 'var(--pk-' + (color === 'gray' ? 'muted' : STACK.includes(color) ? color : 'blue') + ')'; }
   function scale(data, values) {
-    var top = data.max || Math.max.apply(null, values.concat(0)) || 1;
+    var low = Math.min.apply(null, values.concat(0));
+    var top = data.max || Math.max.apply(null, values.concat(0)) || (low ? 0 : 1);
     var whole = values.every(function (v) { return v % 1 === 0; });
-    var raw = top / 4;
+    var raw = (top - low) / 4;
     var power = Math.pow(10, Math.floor(Math.log10(raw)));
     var step = [1, 2, 2.5, 5, 10].map(function (n) { return n * power; }).find(function (n) { return n >= raw * 0.999; });
     if (whole) step = Math.max(1, step);
     if (whole && step % 1) step = Math.ceil(step);
-    return { step: step, top: data.max || Math.ceil(top / step - 1e-9) * step };
+    return { step: step, top: data.max || Math.ceil(top / step - 1e-9) * step, below: Math.ceil(-low / step - 1e-9) };
   }
   function chart(root, data) {
     var bars = data.type !== 'lines';
     var number = new Intl.NumberFormat(document.documentElement.lang || 'de', { maximumFractionDigits: 2 });
     function show(value) { return known(value) ? number.format(value) + (data.unit ? ' ' + data.unit : '') : 'keine Daten'; }
     var labels = data.labels || [];
+    var extra = data.extra;
+    function extraAt(i) { var value = extra.values[i]; return known(value) ? number.format(value) : value || 'keine Daten'; }
     var series = (data.series || []).slice();
     if (bars) series.sort(function (a, b) { return STACK.indexOf(a.color) - STACK.indexOf(b.color); });
     var old = root.querySelector('details');
@@ -305,6 +309,11 @@
       cell.textContent = one.name;
       details.querySelector('thead tr').append(cell);
     });
+    if (extra) {
+      var extraHead = make('th', 'pk-table__num');
+      extraHead.textContent = extra.name;
+      details.querySelector('thead tr').append(extraHead);
+    }
     labels.forEach(function (label, i) {
       var row = make('tr');
       row.append(make('td'));
@@ -314,32 +323,42 @@
         cell.textContent = show(one.values[i]);
         row.append(cell);
       });
+      if (extra) {
+        var more = make('td', 'pk-table__num');
+        more.textContent = extraAt(i);
+        row.append(more);
+      }
       details.querySelector('tbody').append(row);
     });
     root.append(box, details);
 
     function draw() {
       var W = Math.max(200, box.clientWidth), H = 260, TOP = 10, BOTTOM = 28;
+      // Säulen beginnen immer bei 0. Eine Linie darf darunter gehen, dann reicht die Achse mit.
       var all = bars
         ? labels.map(function (_, i) { return series.reduce(function (sum, one) { return sum + (known(one.values[i]) ? one.values[i] : 0); }, 0); })
         : series.reduce(function (list, one) { return list.concat(one.values.filter(known)); }, []);
       var axis = scale(data, all);
       var ticks = [];
-      for (var v = 0; v <= axis.top * 1.0001; v += axis.step) ticks.push(v);
+      for (var n = -axis.below; n * axis.step <= axis.top + axis.step * 1e-4; n++) ticks.push(n * axis.step);
+      var bottom = -axis.below * axis.step;
       var LEFT = Math.max.apply(null, ticks.map(function (t) { return show(t).length; })) * 7 + 12;
       var slot = (W - LEFT) / labels.length;
-      function y(value) { return TOP + (H - TOP - BOTTOM) * (1 - Math.min(value, axis.top) / axis.top); }
+      function y(value) { return TOP + (H - TOP - BOTTOM) * (axis.top - Math.min(value, axis.top)) / (axis.top - bottom); }
       function x(i) { return LEFT + (i + 0.5) * slot; }
       var picture = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, height: H, role: 'group', 'aria-label': data.label || 'Diagramm' });
       ticks.forEach(function (t) {
-        picture.append(svg('line', { class: 'pk-chart__grid', x1: LEFT, x2: W, y1: y(t), y2: y(t) }));
+        picture.append(svg('line', { class: 'pk-chart__grid' + (axis.below && !t ? ' pk-chart__grid--zero' : ''), x1: LEFT, x2: W, y1: y(t), y2: y(t) }));
         picture.append(svg('text', { x: LEFT - 10, y: y(t) + 4, 'text-anchor': 'end' }, show(t)));
       });
       // Nur so viele Beschriftungen, wie nebeneinander passen
       var widest = Math.max.apply(null, labels.map(function (l) { return String(l).length; })) * 7 + 14;
       var every = Math.ceil(widest / slot);
       labels.forEach(function (label, i) {
-        if (i % every === 0) picture.append(svg('text', { x: Math.min(x(i), W - widest / 2 + 7), y: H - 8, 'text-anchor': 'middle' }, label));
+        // Die letzte rückt vom Rand weg. Käme sie dabei der vorigen zu nah, fällt sie weg.
+        var at = Math.min(x(i), W - widest / 2 + 7);
+        if (i % every || (i && at - x(i - every) < widest - 7)) return;
+        picture.append(svg('text', { x: at, y: H - 8, 'text-anchor': 'middle' }, label));
       });
       // Linien, die erste Reihe liegt oben. Eine Lücke in den Daten bleibt eine Lücke.
       if (!bars) series.slice().reverse().forEach(function (one) {
@@ -354,6 +373,7 @@
       labels.forEach(function (label, i) {
         var lines = series.map(function (one) { return (series.length > 1 ? one.name + ': ' : '') + show(one.values[i]); });
         if (bars) lines.reverse();
+        if (extra) lines.push(extra.name + ': ' + extraAt(i));
         var group = svg('g', { tabindex: i ? -1 : 0, role: 'img', 'aria-label': label + ': ' + lines.join(', '), 'data-pk-tip': label + '\n' + lines.join('\n') });
         group.append(svg('rect', { class: 'pk-chart__hit', x: (LEFT + i * slot).toFixed(1), y: TOP, width: slot.toFixed(1), height: H - TOP - BOTTOM }));
         if (bars) {
