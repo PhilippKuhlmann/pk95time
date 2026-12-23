@@ -1,64 +1,35 @@
-{{/* Passkeys: ui-kit/templates/account.html of PK95 Core 1.38.0 (user menu → "Passkeys");
-   the behaviour is pk95Passkeys in pk95.js, the server side passkeys.go. */}}
+{{/* Passkeys (user menu → "Passkeys"): the list, adding one and the password check before it.
+   The behaviour is static/time.js (passkeys), the server side passkeys.go. */}}
 {{define "content"}}
-<div data-page>
-    {{template "header-start" (dict "Title" "Passkeys" "Sub" "Melde dich mit Fingerabdruck, Gesicht oder Geräte-PIN an statt mit dem Passwort. Das Passwort bleibt als Ersatz gültig.")}}
-    </div>
+<div class="pk-stack" data-page>
+    <div class="pk-pagehead"><div><h1>Passkeys</h1><p>Melde dich mit Fingerabdruck, Gesicht oder Geräte-PIN an statt mit dem Passwort. Das Passwort bleibt als Ersatz gültig.</p></div></div>
 
-    <section class="m-3 rounded-xl border border-gray-200 bg-white p-5 shadow-xs sm:p-6 dark:border-gray-700 dark:bg-gray-800"
-        x-data="pk95Passkeys" data-passkeys>
-        <ul x-show="liste.length" x-cloak class="mb-4 divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-gray-700 dark:border-gray-700">
-            <template x-for="p in liste" :key="p.id">
-                <li class="flex items-center gap-3 px-4 py-3" data-passkey>
-                    {{icon "key" "h-5 w-5 shrink-0 text-gray-400" ""}}
-                    <div class="min-w-0 flex-1">
-                        <div class="truncate text-sm font-medium text-gray-900 dark:text-gray-100" x-text="p.name"></div>
-                        <div class="text-xs text-gray-500 dark:text-gray-400" x-text="beschreibung(p)"></div>
-                    </div>
-                    <button type="button" class="items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex px-3 py-1.5 text-xs bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:ring-cerulean-500 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-600" x-bind:disabled="busy" x-bind:aria-label="'Passkey ' + p.name + ' entfernen'" x-on:click="entfernen(p)"
-    >
-    {{icon "trash" "h-4 w-4" ""}}
-</button>
-                </li>
-            </template>
-        </ul>
-
-        <p x-show="geladen && !liste.length && verfuegbar" x-cloak class="mb-4 text-sm text-gray-500 dark:text-gray-400">Noch kein Passkey angelegt.</p>
-
-        <p x-show="grund" x-cloak class="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100"
-            data-passkey-hint x-text="grund"></p>
-
-        <form x-show="geladen && bereit && !passwortNoetig" x-cloak class="flex flex-wrap items-end gap-3" x-on:submit.prevent="hinzufuegen()">
-            <div class="flex min-w-0 flex-1 flex-col sm:max-w-sm">
-                <label class="block font-medium text-sm text-gray-900 dark:text-gray-100" for="passkey-name">
-    Name</label>
-                <input
-        class="rounded-lg shadow-xs dark:bg-gray-700 dark:text-gray-100 disabled:opacity-60 border-gray-300 dark:border-gray-700 focus:border-cerulean-500 focus:ring-cerulean-500 mt-1 w-full" id="passkey-name" type="text" x-model="name" maxlength="60" required="required" placeholder="z. B. MacBook" autocomplete="off">
-            </div>
-            <button type="submit" class="items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex shrink-0 whitespace-nowrap px-3 py-2 text-sm leading-6 border border-transparent bg-cerulean-600 text-white hover:bg-cerulean-700 focus:ring-cerulean-500" x-bind:disabled="busy"
-    >
-    Passkey hinzufügen
-</button>
-        </form>
-
-        <form x-show="passwortNoetig" x-cloak class="rounded-lg border border-gray-200 p-4 dark:border-gray-700" x-on:submit.prevent="bestaetigen()" data-passkey-confirm>
-            <label class="block font-medium text-sm text-gray-900 dark:text-gray-100" for="passkey-password">
-    Zur Sicherheit: aktuelles Passwort</label>
-            <div class="mt-1 flex flex-wrap items-center gap-3">
-                <input
-        class="rounded-lg shadow-xs dark:bg-gray-700 dark:text-gray-100 disabled:opacity-60 border-gray-300 dark:border-gray-700 focus:border-cerulean-500 focus:ring-cerulean-500 min-w-40 flex-1 sm:max-w-sm" id="passkey-password" type="password" x-ref="passwort" x-model="passwort" autocomplete="current-password">
-                <button type="submit" class="items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex shrink-0 whitespace-nowrap px-3 py-2 text-sm leading-6 border border-transparent bg-cerulean-600 text-white hover:bg-cerulean-700 focus:ring-cerulean-500" x-bind:disabled="busy"
-    >
-    Bestätigen
-</button>
-                <button type="button" class="items-center justify-center gap-1.5 rounded-lg font-DINPro-bold shadow-xs transition-colors focus:outline-hidden focus:ring-2 focus:ring-offset-2 disabled:opacity-50 dark:focus:ring-offset-gray-800 inline-flex shrink-0 whitespace-nowrap px-3 py-2 text-sm leading-6 border border-transparent bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:ring-cerulean-500 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-600" x-on:click="abbrechen()"
-    >
-    Abbrechen
-</button>
-            </div>
-        </form>
-
-        <p x-show="fehler" x-cloak x-text="fehler" role="alert" class="mt-3 text-sm text-red-600 dark:text-red-400" data-passkey-error></p>
+    <section class="pk-panel pk-panel--flush" style="max-width: 780px" data-passkeys>
+        <div class="pk-panel__head"><h2 class="pk-panel__title">Deine Passkeys</h2></div>
+        <div class="tm-pad pk-stack" aria-hidden="true" data-passkeys-loading><span class="pk-skeleton" style="width: 40%"></span><span class="pk-skeleton"></span></div>
+        <ul class="pk-list" data-passkey-list hidden></ul>
+        <div class="tm-pad pk-stack" data-passkeys-body hidden>
+            <div class="pk-empty" data-passkey-empty hidden>{{icon "key"}}<div><b>Noch kein Passkey angelegt</b><p>Gib dem ersten einen Namen, an dem du das Gerät erkennst.</p></div></div>
+            <div class="pk-note pk-note--yellow" data-passkey-hint hidden><div></div></div>
+            <form class="pk-form" data-passkey-add hidden>
+                <div class="pk-field">
+                    <label class="pk-label pk-label--required" for="passkey-name">Name</label>
+                    <input class="pk-input" id="passkey-name" name="name" type="text" maxlength="60" placeholder="z. B. MacBook" autocomplete="off">
+                </div>
+                <div class="pk-actions pk-actions--end pk-form__wide"><button type="submit" class="pk-btn">{{icon "plus"}} Passkey hinzufügen</button></div>
+            </form>
+            <form class="pk-form" data-passkey-confirm hidden>
+                <div class="pk-field">
+                    <label class="pk-label" for="passkey-password">Zur Sicherheit: aktuelles Passwort</label>
+                    <div class="pk-inputwrap"><input class="pk-input" id="passkey-password" name="password" type="password" autocomplete="current-password"><button type="button" class="pk-iconbtn" data-pk-password aria-pressed="false" aria-label="Passwort anzeigen">{{icon "eye"}}</button></div>
+                </div>
+                <div class="pk-actions pk-actions--end pk-form__wide">
+                    <button type="button" class="pk-btn pk-btn--plain" data-passkey-cancel>Abbrechen</button>
+                    <button type="submit" class="pk-btn">Bestätigen</button>
+                </div>
+            </form>
+            <p class="pk-error" role="alert" data-passkey-error hidden></p>
+        </div>
     </section>
 </div>
 {{end}}

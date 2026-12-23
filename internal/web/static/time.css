@@ -1,0 +1,7 @@
+/*
+ * PK95 Time: the little the PK95 Design blocks leave to the app. Colours only via var(--pk-…).
+ */
+
+/* Spacing between the parts of a panel (intro text, form, list) and around content of a flush panel */
+.tm-gap { margin-top: var(--pk-space-3); }
+.tm-pad { padding: var(--pk-space-4); }

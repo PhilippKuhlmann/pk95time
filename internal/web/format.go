@@ -30,7 +30,7 @@ var (
 		"disabled": {"Ausgeschaltet", "gray"},
 	}
 	serverLiveStates = map[string]stateLabel{
-		"selected": {"Ausgewählt", "green"}, "candidate": {"Kandidat", "blue"}, "outlier": {"Ausreißer", "amber"},
+		"selected": {"Ausgewählt", "green"}, "candidate": {"Kandidat", "green"}, "outlier": {"Ausreißer", "amber"},
 		"falseticker": {"Falschläufer", "rose"}, "unusable": {"Unbrauchbar", "gray"}, "unreachable": {"Nicht erreichbar", "rose"},
 	}
 	stateMaps = map[string]map[string]stateLabel{
@@ -47,7 +47,7 @@ var (
 	}
 	// warning code → the page that deals with it
 	warningPages = map[string]string{
-		"ip_missing": "settings", "ip_conflict": "settings",
+		"ip_missing": "settings", "ip_conflict": "settings", "port_in_use": "settings",
 		"unsynced": "sources", "local": "sources", "source_unreachable": "sources", "few_sources": "sources", "mixed_smear": "sources",
 	}
 	pageLinks = map[string]string{"settings": "Zu den Einstellungen", "sources": "Zu den Zeitquellen", "overview": "Zur Übersicht"}
@@ -59,13 +59,9 @@ var (
 		{"9", "512 s (9 min)"}, {"10", "1024 s (17 min)"}, {"11", "2048 s (34 min)"}, {"12", "4096 s (68 min)"},
 		{"13", "8192 s (2,3 h)"}, {"14", "16384 s (4,6 h)"}, {"15", "32768 s (9 h)"}, {"16", "65536 s (18 h)"},
 		{"17", "131072 s (36 h)"}}
-	tones = map[string]string{
-		"green": "bg-green-100 text-green-800 dark:bg-green-900/60 dark:text-green-100",
-		"blue":  "bg-cerulean-100 text-cerulean-800 dark:bg-cerulean-900/60 dark:text-cerulean-100",
-		"amber": "bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-100",
-		"rose":  "bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-100",
-		"gray":  "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200",
-	}
+	// tones: the badge colours of PK95 Design (site/bausteine/badges.html)
+	tones = map[string]string{"green": "pk-badge--green", "blue": "pk-badge--blue", "amber": "pk-badge--yellow",
+		"rose": "pk-badge--red", "gray": ""}
 )
 
 func validOption(opts []option, v string) bool {
@@ -77,7 +73,7 @@ func validOption(opts []option, v string) bool {
 	return false
 }
 
-// badge returns label and tone classes of a state ("–" and gray when unknown).
+// badge returns label and badge class of a state ("–" and gray when unknown).
 func badge(kind, state string) stateLabel {
 	if l, ok := stateMaps[kind][state]; ok {
 		return stateLabel{l.Label, tones[l.Tone]}
@@ -245,17 +241,13 @@ func ago(v int64, now time.Time) string {
 	return unit(s/(365*86400), "Jahr", "Jahren")
 }
 
-// pointLabel: the time of day for 24 h, else the date.
+// pointLabel: the time of a chart point; it is also the first column of the chart's table and the
+// head of its tooltip, so it carries the date where the range spans days.
 func pointLabel(at int64, rng string) string {
-	if rng == "24h" {
+	switch rng {
+	case "24h":
 		return fromMs(at).Format("15:04")
-	}
-	return fromMs(at).Format("02.01.")
-}
-
-// pointTip: "08.12. 14:05", "08.12.2026" for daily points.
-func pointTip(at int64, rng string) string {
-	if rng == "90d" {
+	case "90d":
 		return fromMs(at).Format("02.01.2006")
 	}
 	return fromMs(at).Format("02.01. 15:04")
@@ -263,176 +255,83 @@ func pointTip(at int64, rng string) string {
 
 // ---------------------------------------------------------------- charts
 
-type margins struct{ Top, Right, Bottom, Left float64 }
-
-type gridLine struct {
-	Y     float64
-	Label string
-	Base  bool
+// chartData is what pk95-ui.js draws from <div class="pk-chart" data-pk-chart>
+// (site/bausteine/diagramme.html). html/template writes it as JSON with < escaped.
+type chartData struct {
+	Type       string        `json:"type"`
+	Label      string        `json:"label"`
+	LabelsName string        `json:"labelsName"`
+	Unit       string        `json:"unit,omitempty"`
+	Labels     []string      `json:"labels"`
+	Series     []chartSeries `json:"series"`
+	Extra      *chartExtra   `json:"extra,omitempty"`
 }
 
-type axisLabel struct {
-	X    float64
-	Text string
+// chartExtra: one more number per point, shown on hover and in the table, not drawn.
+type chartExtra struct {
+	Name   string    `json:"name"`
+	Values []float64 `json:"values"`
 }
 
-type band struct{ X, W float64 }
-
-type offsetDot struct {
-	X, Y float64
-	Band band
-	Bad  bool
-	Tip  string
+type chartSeries struct {
+	Name   string     `json:"name"`
+	Color  string     `json:"color"`
+	Values []*float64 `json:"values"`
 }
 
-type offsetChart struct {
-	Width, Height, PlotH float64
-	M                    margins
-	Grid                 []gridLine
-	Labels               []axisLabel
-	Path                 string
-	Dots                 []offsetDot
-}
+func value(v float64) *float64 { return &v }
 
-func round1(v float64) float64 { return math.Round(v*10) / 10 }
-
-func fmtNum(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
-
-// niceStep: a nice axis step (Proxy's), also below 1 for sub-millisecond offsets.
-func niceStep(span float64, ticks int) float64 {
-	if span <= 0 {
-		return 1
-	}
-	raw := span / float64(ticks)
-	pow := math.Pow(10, math.Floor(math.Log10(raw)))
-	n := raw / pow
-	nice := 10.0
-	switch {
-	case n <= 1:
-		nice = 1
-	case n <= 2:
-		nice = 2
-	case n <= 5:
-		nice = 5
-	}
-	if span >= 1 {
-		return math.Max(1, nice*pow)
-	}
-	return nice * pow
-}
-
-// makeOffsetChart: the offset line over time (TimePage::offsetChart); the axis includes 0.
-func makeOffsetChart(points []offsetPoint, rng string) offsetChart {
-	const width, height = 1000.0, 220.0
-	m := margins{Top: 8, Right: 4, Bottom: 22, Left: 62}
-	plotW := width - m.Left - m.Right
-	plotH := height - m.Top - m.Bottom
-	lo, hi := 0.0, 0.0
+// makeOffsetChart: the offset of the host clock over time with its sign (positive: the clock is
+// ahead). Points without a time source are the yellow series and leave a gap in the blue one, so
+// each time has its value in exactly one series (the chart draws the first series on top: an
+// overlapping yellow line would be hidden). Below 1 ms the unit is µs.
+func makeOffsetChart(points []offsetPoint, rng string) chartData {
+	top := 0.0
 	for _, p := range points {
-		lo, hi = math.Min(lo, p.OffsetMS), math.Max(hi, p.OffsetMS)
+		top = math.Max(top, math.Abs(p.OffsetMS))
 	}
-	step := niceStep(math.Max(hi-lo, 0.001), 4)
-	lo = math.Floor(lo/step) * step
-	hi = math.Max(lo+step, math.Ceil(hi/step)*step)
-	y := func(v float64) float64 { return m.Top + plotH - (v-lo)/(hi-lo)*plotH }
-	n := max(1, len(points))
-	slot := plotW / float64(n)
-	c := offsetChart{Width: width, Height: height, PlotH: plotH, M: m}
-	for v := lo; v <= hi+step/1000; v += step {
-		base := math.Abs(v) < step/1000
-		label := v
-		if base {
-			label = 0
-		}
-		c.Grid = append(c.Grid, gridLine{Y: round1(y(v)) + 0.5, Label: signedMsOf(label), Base: base})
+	unit, scale := "ms", 1.0
+	if top < 1 {
+		unit, scale = "µs", 1000
 	}
-	every := max(1, int(math.Ceil(float64(n)/math.Max(1, math.Floor(plotW/90)))))
-	var path strings.Builder
-	for i, p := range points {
-		x := round1(m.Left + slot*float64(i) + slot/2)
-		py := round1(y(p.OffsetMS))
-		if i == 0 {
-			path.WriteString("M")
+	c := chartData{Type: "lines", Label: "Abweichung der Uhr im Zeitverlauf", LabelsName: "Zeit", Unit: unit}
+	all := chartSeries{Name: "Mit Zeitquelle", Color: "blue"}
+	bad := chartSeries{Name: "Ohne Zeitquelle", Color: "yellow"}
+	anyBad := false
+	for _, p := range points {
+		v := value(math.Round(p.OffsetMS*scale*100) / 100)
+		c.Labels = append(c.Labels, pointLabel(p.At, rng))
+		if p.State != "synced" {
+			all.Values = append(all.Values, nil)
+			bad.Values = append(bad.Values, v)
+			anyBad = true
 		} else {
-			path.WriteString("L")
+			all.Values = append(all.Values, v)
+			bad.Values = append(bad.Values, nil)
 		}
-		path.WriteString(fmtNum(x) + " " + fmtNum(py))
-		if i%every == 0 {
-			c.Labels = append(c.Labels, axisLabel{X: x, Text: pointLabel(p.At, rng)})
-		}
-		off, freq := p.OffsetMS, p.FrequencyPPM
-		tip := pointTip(p.At, rng) + "\nAbweichung " + signedMs(&off) + "\nSchwankung " + ms(p.RMSOffsetMS) +
-			"\nFrequenz " + ppm(&freq) + "\nStratum " + strconv.Itoa(p.Stratum) + " · " + badge("sync", p.State).Label
-		c.Dots = append(c.Dots, offsetDot{X: x, Y: py, Band: band{X: round1(m.Left + slot*float64(i)), W: round1(slot)},
-			Bad: p.State == "local" || p.State == "unsynced", Tip: tip})
 	}
-	c.Path = path.String()
+	c.Series = []chartSeries{all}
+	if anyBad {
+		c.Series = append(c.Series, bad)
+	}
 	return c
 }
 
-type barSeg struct {
-	Dropped    bool
-	X, Y, H, W float64
-}
-
-type requestBar struct {
-	Band band
-	Segs []barSeg
-	Tip  string
-}
-
-type requestsChart struct {
-	Width, Height, PlotH float64
-	M                    margins
-	Grid                 []gridLine
-	Labels               []axisLabel
-	Bars                 []requestBar
-}
-
-// makeRequestsChart: answered and dropped requests stacked per point (TimePage::requestsChart).
-func makeRequestsChart(points []requestPoint, rng string) requestsChart {
-	const width, height = 1000.0, 200.0
-	m := margins{Top: 8, Right: 4, Bottom: 22, Left: 52}
-	plotW := width - m.Left - m.Right
-	plotH := height - m.Top - m.Bottom
-	top := 0.0
+// makeRequestsChart: answered and refused NTP requests per period (requests include the refused).
+func makeRequestsChart(points []requestPoint, rng string) chartData {
+	c := chartData{Type: "bars", Label: "NTP-Anfragen im Zeitverlauf", LabelsName: "Zeit"}
+	answered := chartSeries{Name: "Beantwortet", Color: "blue"}
+	refused := chartSeries{Name: "Abgewiesen", Color: "red"}
+	clients := &chartExtra{Name: "Clients"}
 	for _, p := range points {
-		top = math.Max(top, float64(p.Requests))
-	}
-	step := niceStep(top, 3)
-	top = math.Max(step, math.Ceil(top/step)*step)
-	y := func(v float64) float64 { return m.Top + plotH - (v/top)*plotH }
-	n := max(1, len(points))
-	slot := plotW / float64(n)
-	barW := slot - 0.5
-	if slot > 6 {
-		barW = slot - 2
-	}
-	barW = math.Min(24, math.Max(1, barW))
-	c := requestsChart{Width: width, Height: height, PlotH: plotH, M: m}
-	for v := 0.0; v <= top+0.001; v += step {
-		c.Grid = append(c.Grid, gridLine{Y: round1(y(v)) + 0.5, Label: compact(v), Base: v == 0})
-	}
-	every := max(1, int(math.Ceil(float64(n)/math.Max(1, math.Floor(plotW/90)))))
-	for i, p := range points {
-		if i%every == 0 {
-			c.Labels = append(c.Labels, axisLabel{X: round1(m.Left + slot*float64(i) + slot/2), Text: pointLabel(p.At, rng)})
-		}
 		requests := float64(max(0, p.Requests))
 		dropped := math.Min(requests, float64(max(0, p.Dropped)))
-		x := round1(m.Left + slot*float64(i) + (slot-barW)/2)
-		bar := requestBar{Band: band{X: round1(m.Left + slot*float64(i)), W: round1(slot)},
-			Tip: pointTip(p.At, rng) + "\n" + compact(float64(p.Requests)) + " Anfragen, " + compact(float64(p.Dropped)) +
-				" abgewiesen\n" + strconv.Itoa(p.Clients) + " Clients"}
-		if requests-dropped > 0 {
-			bar.Segs = append(bar.Segs, barSeg{X: x, Y: round1(y(requests - dropped)), W: round1(barW),
-				H: round1(math.Max(1, y(0)-y(requests-dropped)))})
-		}
-		if dropped > 0 {
-			bar.Segs = append(bar.Segs, barSeg{Dropped: true, X: x, Y: round1(y(requests)), W: round1(barW),
-				H: round1(math.Max(1, y(requests-dropped)-y(requests)))})
-		}
-		c.Bars = append(c.Bars, bar)
+		c.Labels = append(c.Labels, pointLabel(p.At, rng))
+		answered.Values = append(answered.Values, value(requests-dropped))
+		refused.Values = append(refused.Values, value(dropped))
+		clients.Values = append(clients.Values, float64(p.Clients))
 	}
+	c.Series = []chartSeries{answered, refused}
+	c.Extra = clients
 	return c
 }

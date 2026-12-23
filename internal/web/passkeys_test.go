@@ -278,7 +278,7 @@ func TestPasskeysOffWithoutURL(t *testing.T) {
 		c := browser(t)
 		_, page, _ := fetch(t, c, "GET", base+"/login", nil, nil)
 		for _, want := range []string{`autocomplete="username"`, `name="remember" value="1"`, "Angemeldet bleiben",
-			`x-data="pk95PasskeyLogin"`, "Mit Passkey anmelden", ">oder<"} {
+			`data-passkey-login`, "Mit Passkey anmelden", ">oder<"} {
 			if !strings.Contains(page, want) {
 				t.Errorf("%q: login page without %s", u, want)
 			}
@@ -294,7 +294,7 @@ func TestPasskeysOffWithoutURL(t *testing.T) {
 		}
 		c, csrf := signedIn(t, base, false)
 		_, page, _ = fetch(t, c, "GET", base+"/account", nil, nil)
-		for _, want := range []string{"<title>Passkeys", `x-data="pk95Passkeys"`, "Passkey hinzufügen",
+		for _, want := range []string{"<title>Passkeys", `data-passkeys`, "Passkey hinzufügen",
 			"Zur Sicherheit: aktuelles Passwort", `href="/account"`} {
 			if !strings.Contains(page, want) {
 				t.Errorf("%q: /account without %s", u, want)

@@ -1,5 +1,5 @@
-// Package web is the standalone web interface of PK95 Time in the PK95 design (ui-kit of
-// PK95 Core, copied to ui/). It runs only with a password (PK95_UI_PASSWORD or
+// Package web is the standalone web interface of PK95 Time in PK95 Design (the package of
+// ~/code/pk95design, copied unchanged to ui/; Time's own behaviour is static/time.js). It runs only with a password (PK95_UI_PASSWORD or
 // PK95_UI_PASSWORD_HASH): login, session and CSRF here, the pages render from the app's own
 // API (called in-process with the session) and their actions call the API from the browser
 // with the session cookie and the CSRF header. The API token never reaches the browser.
@@ -7,17 +7,21 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -58,6 +62,8 @@ type Handler struct {
 	static   http.Handler
 	pageList map[string]pageFunc
 
+	etags map[string]string // ETag of each file under /ui/ and /static/
+
 	wa   *webauthn.WebAuthn // nil: passkeys are off
 	keys *passkeyStore
 }
@@ -66,10 +72,10 @@ type navItem struct{ Key, Path, Label, Icon string }
 
 // The menu of Core's Time pages (api.ManifestFor).
 var nav = []navItem{
-	{"overview", "/", "Übersicht", "clock"},
+	{"overview", "/", "Übersicht", "home"},
 	{"sources", "/sources", "Zeitquellen", "signal"},
 	{"clients", "/clients", "Clients", "list"},
-	{"client-setup", "/client-setup", "Clients einrichten", "info"},
+	{"client-setup", "/client-setup", "Clients einrichten", "terminal"},
 	{"settings", "/settings", "Einstellungen", "cog"},
 }
 
@@ -97,12 +103,8 @@ func New(c Config) (*Handler, error) {
 			slog.Warn("PK95_UI_PASSWORD_HASH and PK95_UI_PASSWORD are both set: the hash counts")
 		}
 	}
-	icons := map[string]string{}
-	b, err := files.ReadFile("ui/icons.json")
+	icons, err := spriteIcons()
 	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(b, &icons); err != nil {
 		return nil, err
 	}
 	funcs := h.funcs(icons)
@@ -127,7 +129,11 @@ func New(c Config) (*Handler, error) {
 	if err := h.setupPasskeys(); err != nil {
 		return nil, err
 	}
-	if h.login, err = template.New("").Funcs(funcs).ParseFS(files, "templates/login.html"); err != nil {
+	// login and error pages: the sheet of PK95 Design, with the head of layout.html
+	if h.login, err = template.New("").Funcs(funcs).ParseFS(files, "templates/layout.html", "templates/login.html"); err != nil {
+		return nil, err
+	}
+	if h.etags, err = assetTags(); err != nil {
 		return nil, err
 	}
 	ui, _ := fs.Sub(files, "ui")
@@ -135,6 +141,41 @@ func New(c Config) (*Handler, error) {
 	h.assets = http.StripPrefix("/ui/", http.FileServerFS(ui))
 	h.static = http.StripPrefix("/static/", http.FileServerFS(st))
 	return h, nil
+}
+
+// spriteIcons: the symbols of ui/icons.svg; {{icon}} refuses others, so a typo fails the page test.
+func spriteIcons() (map[string]bool, error) {
+	b, err := files.ReadFile("ui/icons.svg")
+	if err != nil {
+		return nil, err
+	}
+	icons := map[string]bool{}
+	for _, m := range regexp.MustCompile(`<symbol[^>]* id="([a-z0-9-]+)"`).FindAllSubmatch(b, -1) {
+		icons[string(m[1])] = true
+	}
+	if len(icons) == 0 {
+		return nil, errors.New("web: no symbols in ui/icons.svg")
+	}
+	return icons, nil
+}
+
+// assetTags: an ETag per embedded file of ui/ and static/, so a request without the version
+// (fonts.css loads the fonts, a stale tab) revalidates instead of keeping an old file.
+func assetTags() (map[string]string, error) {
+	tags := map[string]string{}
+	err := fs.WalkDir(files, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !(strings.HasPrefix(p, "ui/") || strings.HasPrefix(p, "static/")) {
+			return err
+		}
+		b, err := files.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(b)
+		tags["/"+p] = `"` + hex.EncodeToString(sum[:8]) + `"`
+		return nil
+	})
+	return tags, err
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -145,8 +186,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		// the links carry ?v=<version>
-		w.Header().Set("Cache-Control", "public, max-age=604800")
+		// the pages link ?v=<version>: kept a week; anything else (the fonts of fonts.css)
+		// revalidates by its ETag, so an update never shows an old file
+		if r.URL.Query().Get("v") == h.c.Version {
+			w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if tag := h.etags[p]; tag != "" {
+			w.Header().Set("ETag", tag)
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if strings.HasPrefix(p, "/ui/") {
 			h.assets.ServeHTTP(w, r)
@@ -173,8 +222,72 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.account(w, r)
 	case h.pageList[p] != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		h.servePage(w, r, h.pageList[p])
+	case wantsPage(r):
+		h.errorPage(w, r, http.StatusNotFound)
 	default:
 		h.c.API.ServeHTTP(w, r)
+	}
+}
+
+// wantsPage: a browser opening a page that does not exist; /api and /core keep answering JSON.
+func wantsPage(r *http.Request) bool {
+	p := r.URL.Path
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		!strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/core/") && p != "/api" && p != "/core" &&
+		strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// errorView: an error page of PK95 Design (site/seiten/fehler*.html).
+type errorView struct {
+	Version, Title, Text, Href, Button string
+	Code, Wait                         int
+}
+
+// errorPages: what each error says and the one way on.
+var errorPages = map[int]errorView{
+	http.StatusForbidden: {Title: "Kein Zugriff", Text: "Diese Seite ist für dein Konto gesperrt.", Href: "/", Button: "Zur Übersicht"},
+	http.StatusNotFound: {Title: "Diese Seite gibt es nicht", Text: "Vielleicht ist die Adresse falsch geschrieben. Alle Seiten von PK95 Time erreichst du über die Übersicht.",
+		Href: "/", Button: "Zur Übersicht"},
+	419: {Title: "Formular abgelaufen", Text: "Das Formular war zu lange offen oder du bist inzwischen abgemeldet. Lade die Seite neu und versuche es noch einmal.",
+		Href: "/", Button: "Neu laden"},
+	http.StatusTooManyRequests: {Title: "Zu viele Versuche", Text: "Zum Schutz vor fremden Zugriffen ist die Anmeldung kurz gesperrt.", Href: "/login", Button: "Zur Anmeldung"},
+	http.StatusInternalServerError: {Title: "Da ist etwas schiefgelaufen", Text: "Der Fehler liegt an PK95 Time, nicht an dir. Kommt er wieder, steht der Grund im Protokoll.",
+		Href: "", Button: "Neu laden"},
+}
+
+// errorPage writes the error page of code; text replaces the standard text when not empty.
+func (h *Handler) errorPage(w http.ResponseWriter, r *http.Request, code int, text ...string) {
+	v, ok := errorPages[code]
+	if !ok {
+		v = errorPages[http.StatusInternalServerError]
+	}
+	v.Version, v.Code = h.c.Version, code
+	if len(text) > 0 && text[0] != "" {
+		v.Text = text[0]
+	}
+	h.writeError(w, r, v)
+}
+
+// lockedPage: the 429 page after too many failed logins, its button counts down the wait.
+func (h *Handler) lockedPage(w http.ResponseWriter, r *http.Request, wait time.Duration) {
+	v := errorPages[http.StatusTooManyRequests]
+	v.Version, v.Code = h.c.Version, http.StatusTooManyRequests
+	v.Text += " " + lockedMessage(wait)
+	v.Wait = int(math.Ceil(wait.Seconds()))
+	h.writeError(w, r, v)
+}
+
+func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, v errorView) {
+	var buf bytes.Buffer
+	if err := h.login.ExecuteTemplate(&buf, "error", v); err != nil {
+		slog.Error("web: error page", "code", v.Code, "error", err)
+		http.Error(w, v.Title, v.Code)
+		return
+	}
+	pageHeaders(w)
+	w.WriteHeader(v.Code)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(buf.Bytes())
 	}
 }
 
@@ -226,7 +339,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	addr := h.clientAddr(r)
 	wait, _ := h.c.Sessions.attempt(addr)
 	if wait > 0 {
-		h.renderLogin(w, r, http.StatusTooManyRequests, username, lockedMessage(wait), remember)
+		h.lockedPage(w, r, wait)
 		return
 	}
 	if !h.checkCredentials(username, r.PostForm.Get("password")) {
@@ -265,7 +378,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 			token = r.Header.Get("X-CSRF-Token")
 		}
 		if !equal(token, ss.csrf) {
-			http.Error(w, "Die Sitzung ist abgelaufen oder das Formular veraltet. Bitte die Seite neu laden.", http.StatusForbidden)
+			h.errorPage(w, r, 419)
 			return
 		}
 		h.c.Sessions.end(r)
@@ -303,7 +416,7 @@ func (h *Handler) servePage(w http.ResponseWriter, r *http.Request, f pageFunc) 
 		Demo: h.c.Demo})
 	if err != nil {
 		slog.Error("web: page", "page", key, "error", err)
-		http.Error(w, "Interner Fehler.", http.StatusInternalServerError)
+		h.errorPage(w, r, http.StatusInternalServerError)
 		return
 	}
 	pageHeaders(w)
@@ -360,17 +473,15 @@ func toFloat(v any) (float64, bool) {
 	return 0, false
 }
 
-func (h *Handler) funcs(icons map[string]string) template.FuncMap {
+func (h *Handler) funcs(icons map[string]bool) template.FuncMap {
 	return template.FuncMap{
-		// icon: an outline icon of the kit (Core's x-icon); sw: stroke width ("" = 1.5)
-		"icon": func(name, class, sw string) template.HTML {
-			if sw == "" {
-				sw = "1.5"
+		// icon: a symbol of ui/icons.svg (site/bausteine/symbole.html)
+		"icon": func(name string) (template.HTML, error) {
+			if !icons[name] {
+				return "", fmt.Errorf("icon %q is not in ui/icons.svg", name)
 			}
-			return template.HTML(`<svg class="w-5 h-5 ` + template.HTMLEscapeString(class) +
-				`" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="` + template.HTMLEscapeString(sw) +
-				`" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="` +
-				template.HTMLEscapeString(icons[name]) + `" /></svg>`)
+			return template.HTML(`<svg class="pk-icon" aria-hidden="true"><use href="/ui/icons.svg?v=` +
+				template.HTMLEscapeString(h.c.Version) + `#` + name + `"/></svg>`), nil
 		},
 		"badge": badge,
 		"ms": func(v any) string {
@@ -394,7 +505,6 @@ func (h *Handler) funcs(icons map[string]string) template.FuncMap {
 			return seconds(f)
 		},
 		"lastRx":     lastRx,
-		"reachBits":  reachBits,
 		"reachLabel": reachLabel,
 		"compact": func(v any) string {
 			f, _ := toFloat(v)
@@ -412,9 +522,7 @@ func (h *Handler) funcs(icons map[string]string) template.FuncMap {
 			b, err := json.Marshal(v)
 			return string(b), err
 		},
-		"join":     strings.Join,
-		"subtract": func(a, b any) float64 { x, _ := toFloat(a); y, _ := toFloat(b); return x - y },
-		"addf":     func(a, b any) float64 { x, _ := toFloat(a); y, _ := toFloat(b); return x + y },
+		"join": strings.Join,
 		// interval: the distance between a client's requests ("alle 64 s"), "–" without one
 		"interval": func(v any) string {
 			if f, ok := toFloat(v); ok && f > 0 {

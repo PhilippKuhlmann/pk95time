@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -260,8 +261,8 @@ func TestCSRF(t *testing.T) {
 		t.Fatalf("PUT with bearer token: %d", code)
 	}
 
-	// logout without the token does not end the session
-	if code, _, _ := fetch(t, c, "POST", srv.URL+"/logout", nil, nil); code != http.StatusForbidden {
+	// logout without the token does not end the session: the page "Formular abgelaufen" (419)
+	if code, body, _ := fetch(t, c, "POST", srv.URL+"/logout", nil, nil); code != 419 || !strings.Contains(body, `data-error-page="419"`) {
 		t.Fatalf("logout without token: %d", code)
 	}
 	if code, _, _ := fetch(t, c, "GET", srv.URL+"/api/status", nil, nil); code != http.StatusOK {
@@ -311,11 +312,23 @@ func TestPages(t *testing.T) {
 		}
 	}
 
-	// assets
-	for _, p := range []string{"/ui/pk95.css", "/ui/pk95.js", "/static/time.js"} {
-		if code, _, h := fetch(t, c, "GET", srv.URL+p+"?v=1.0.0", nil, nil); code != http.StatusOK || h.Get("Cache-Control") == "" {
-			t.Errorf("%s: %d", p, code)
+	// assets: with the version kept a week, without it (the fonts of fonts.css) revalidated by ETag
+	for _, p := range []string{"/ui/fonts.css", "/ui/tokens.css", "/ui/components.css", "/ui/pk95-ui.js", "/ui/theme.js",
+		"/ui/icons.svg", "/static/time.js", "/static/time.css"} {
+		code, _, h := fetch(t, c, "GET", srv.URL+p+"?v=1.0.0", nil, nil)
+		if code != http.StatusOK || !strings.Contains(h.Get("Cache-Control"), "max-age=604800") || h.Get("ETag") == "" {
+			t.Errorf("%s: %d %q %q", p, code, h.Get("Cache-Control"), h.Get("ETag"))
 		}
+		if !strings.Contains(page, p+"?v=") && p != "/ui/icons.svg" {
+			t.Errorf("%s is not linked with the version", p)
+		}
+	}
+	code, _, h := fetch(t, c, "GET", srv.URL+"/ui/fonts/SpaceGrotesk-Regular.woff2", nil, nil)
+	if code != http.StatusOK || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" {
+		t.Errorf("font without version: %d %q %q", code, h.Get("Cache-Control"), h.Get("ETag"))
+	}
+	if code, _, _ := fetch(t, c, "GET", srv.URL+"/ui/fonts/SpaceGrotesk-Regular.woff2", nil, map[string]string{"If-None-Match": h.Get("ETag")}); code != http.StatusNotModified {
+		t.Errorf("revalidating the font: %d", code)
 	}
 }
 
@@ -441,7 +454,7 @@ func TestLoginDrawing(t *testing.T) {
 	srv := newServer(t, Config{Password: password})
 	c := browser(t)
 	_, page, _ := fetch(t, c, "GET", srv.URL+"/login", nil, nil)
-	srcs := regexp.MustCompile(`<img src="(/ui/plans/[^"]+)"`).FindAllStringSubmatch(page, -1)
+	srcs := regexp.MustCompile(`<img class="pk-sheetpage__plan[^"]*" src="(/ui/plans/[^"]+)"`).FindAllStringSubmatch(page, -1)
 	if len(srcs) != 2 || !strings.HasPrefix(srcs[0][1], "/ui/plans/time.svg?v=") ||
 		!strings.HasPrefix(srcs[1][1], "/ui/plans/time-dark.svg?v=") {
 		t.Fatalf("drawings on the login page: %v", srcs)
@@ -515,5 +528,139 @@ func TestCorrectPasswordUsesNoAttempts(t *testing.T) {
 	fetch(t, c, "POST", srv.URL+"/account/confirm", strings.NewReader(`{"password":"falsch"}`), h)
 	if code, _, _ := fetch(t, c, "POST", srv.URL+"/account/confirm", strings.NewReader(`{"password":"`+password+`"}`), h); code != http.StatusTooManyRequests {
 		t.Errorf("after %d wrong passwords: %d", loginFailures, code)
+	}
+}
+
+// TestDesignOnly: every page, the login and the error pages use PK95 Design alone: nothing of the
+// old kit (pk95.css, pk95.js, icons.json, Tailwind classes, Alpine) and no colour as a hex value.
+func TestDesignOnly(t *testing.T) {
+	for _, old := range []string{"ui/pk95.css", "ui/pk95.js", "ui/icons.json"} {
+		if _, err := files.Open(old); err == nil {
+			t.Errorf("%s of the old kit is still there", old)
+		}
+	}
+	for _, want := range []string{"ui/pk95-ui.js", "ui/components.css", "ui/tokens.css", "ui/fonts.css", "ui/icons.svg", "ui/theme.js"} {
+		if _, err := files.Open(want); err != nil {
+			t.Errorf("%s of PK95 Design is missing", want)
+		}
+	}
+
+	srv := newServer(t, Config{Password: password, Demo: true})
+	c := browser(t)
+	pages := map[string]string{}
+	_, pages["/login"], _ = fetch(t, c, "GET", srv.URL+"/login", nil, nil)
+	if code, _ := login(t, c, srv.URL, "admin", password); code != http.StatusSeeOther {
+		t.Fatalf("login: %d", code)
+	}
+	for _, p := range []string{"/", "/sources", "/clients", "/client-setup", "/settings", "/account"} {
+		code, page, _ := fetch(t, c, "GET", srv.URL+p, nil, nil)
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d", p, code)
+		}
+		pages[p] = page
+	}
+	_, pages["404"], _ = fetch(t, c, "GET", srv.URL+"/gibt-es-nicht", nil, map[string]string{"Accept": "text/html"})
+
+	classes := regexp.MustCompile(`class="([^"]*)"`)
+	alpine := regexp.MustCompile(`\s(x-[a-z]+|:[a-z-]+|@[a-z]+)=|Alpine`)
+	hex := regexp.MustCompile(`#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3}(?:[0-9a-fA-F]{2})?)?\b`)
+	for p, page := range pages {
+		for _, m := range classes.FindAllStringSubmatch(page, -1) {
+			for _, cl := range strings.Fields(m[1]) {
+				// pk-: the design's blocks; tm-: static/time.css; red: a red entry of pk-menu
+				if !strings.HasPrefix(cl, "pk-") && !strings.HasPrefix(cl, "tm-") && cl != "pk" && cl != "red" {
+					t.Errorf("%s: class %q is not from PK95 Design", p, cl)
+				}
+			}
+		}
+		if m := alpine.FindString(page); m != "" {
+			t.Errorf("%s: Alpine is back: %q", p, m)
+		}
+		if m := hex.FindString(page); m != "" {
+			t.Errorf("%s: a colour as hex value: %q", p, m)
+		}
+		for _, old := range []string{"pk95.css", "pk95.js", "icons.json"} {
+			if strings.Contains(page, old) {
+				t.Errorf("%s still links %s", p, old)
+			}
+		}
+	}
+	for _, f := range []string{"static/time.css", "static/time.js"} {
+		b, _ := files.ReadFile(f)
+		if m := hex.FindString(string(b)); m != "" {
+			t.Errorf("%s: a colour as hex value: %q", f, m)
+		}
+		if strings.Contains(string(b), "Alpine") || strings.Contains(string(b), "x-data") {
+			t.Errorf("%s still uses Alpine", f)
+		}
+	}
+}
+
+// TestErrorPages: the web interface answers errors with its own German pages in PK95 Design;
+// /api keeps answering JSON.
+func TestErrorPages(t *testing.T) {
+	srv := newServer(t, Config{Password: password})
+	c := browser(t)
+	html := map[string]string{"Accept": "text/html"}
+	check := func(name string, code int, body string, want int, text string) {
+		t.Helper()
+		if code != want || !strings.Contains(body, fmt.Sprintf(`data-error-page="%d"`, want)) || !strings.Contains(body, text) ||
+			!strings.Contains(body, `class="pk-sheet"`) {
+			t.Errorf("%s: %d, want the page %d with %q:\n%.600s", name, code, want, text, body)
+		}
+	}
+
+	// 404: a page that does not exist; the API keeps JSON
+	code, body, _ := fetch(t, c, "GET", srv.URL+"/gibt-es-nicht", nil, html)
+	check("404", code, body, http.StatusNotFound, "Diese Seite gibt es nicht")
+	code, body, h := fetch(t, c, "GET", srv.URL+"/api/gibt-es-nicht", nil, html)
+	if code != http.StatusNotFound || !strings.HasPrefix(h.Get("Content-Type"), "application/json") {
+		t.Errorf("/api: %d %s %s", code, h.Get("Content-Type"), body)
+	}
+
+	// 419: a form that has run out (logout with an old token)
+	if code, _ := login(t, c, srv.URL, "admin", password); code != http.StatusSeeOther {
+		t.Fatalf("login: %d", code)
+	}
+	code, body, _ = fetch(t, c, "POST", srv.URL+"/logout", strings.NewReader("csrf_token=alt"),
+		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	check("419", code, body, 419, "Formular abgelaufen")
+
+	// 429: too many failed logins, the button counts down
+	other := browser(t)
+	for range loginFailures {
+		login(t, other, srv.URL, "admin", "falsch")
+	}
+	code, body = login(t, other, srv.URL, "admin", "falsch")
+	check("429", code, body, http.StatusTooManyRequests, "Zu viele Versuche")
+	if !strings.Contains(body, "data-pk-wait=") {
+		t.Errorf("429 without the countdown")
+	}
+
+	// 403 and 500: rendered the same way
+	hd, _ := New(Config{Password: password, Version: "1.0.0", API: http.NotFoundHandler()})
+	for want, text := range map[int]string{http.StatusForbidden: "Kein Zugriff", http.StatusInternalServerError: "Da ist etwas schiefgelaufen"} {
+		rec := httptest.NewRecorder()
+		hd.errorPage(rec, httptest.NewRequest("GET", "/", nil), want)
+		check(strconv.Itoa(want), rec.Code, rec.Body.String(), want, text)
+		if rec.Header().Get("Content-Type") != "text/html; charset=utf-8" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%d: headers %v", want, rec.Header())
+		}
+	}
+}
+
+// The offset chart keeps the sign (the design's lines go below 0) and marks times without a time
+// source; the requests chart carries the number of clients per bar as "extra".
+func TestChartData(t *testing.T) {
+	c := makeOffsetChart([]offsetPoint{{At: 1, OffsetMS: 0.412, State: "synced"}, {At: 2, OffsetMS: -0.25, State: "local"}}, "24h")
+	if c.Unit != "µs" || len(c.Series) != 2 || *c.Series[0].Values[0] != 412 || c.Series[0].Values[1] != nil {
+		t.Fatalf("offset chart: %+v", c)
+	}
+	if c.Series[1].Name != "Ohne Zeitquelle" || c.Series[1].Values[0] != nil || *c.Series[1].Values[1] != -250 {
+		t.Errorf("points without a source: %+v", c.Series[1])
+	}
+	r := makeRequestsChart([]requestPoint{{At: 1, Requests: 10, Dropped: 3, Clients: 4}}, "24h")
+	if *r.Series[0].Values[0] != 7 || *r.Series[1].Values[0] != 3 || r.Extra == nil || r.Extra.Name != "Clients" || r.Extra.Values[0] != 4 {
+		t.Errorf("requests chart: %+v %+v", r.Series, r.Extra)
 	}
 }
