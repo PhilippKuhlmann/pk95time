@@ -1,8 +1,14 @@
-// PK95 Time: the Alpine parts of the pages (loaded before pk95.js, registered on alpine:init).
-// The pages render on the server from the API; actions call /api/* with the session cookie and
-// the CSRF token (pk95.api), then reload the page part [data-page] (swap) and show a notice.
+// PK95 Time: what only Time does, in plain JS on top of pk95-ui.js (PK95 Design), which brings
+// dialogs, confirm, toast, tables, charts, dropdowns and the connection notice. The pages render
+// on the server from the API; actions call /api/* with the session cookie and the CSRF token,
+// then reload the page part [data-page] (swap) and show a message.
 (() => {
     'use strict';
+
+    const $ = (sel, root = document) => root.querySelector(sel);
+    const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+    const ui = () => window.pk95ui;
+    const toast = (kind, text) => ui().toast(kind, text);
 
     // ------------------------------------------------------------------ formatting (format.go)
 
@@ -16,13 +22,105 @@
         const s = Math.round(a / 1000);
         return Math.floor(s / 60) + ' min ' + (s % 60) + ' s';
     };
-    const signedMs = (v) => (v === null || v === undefined ? '–' : (v < 0 ? '−' : '+') + ms(v));
+    const signedMs = (v) => (v === null || v === undefined ? '—' : (v < 0 ? '−' : '+') + ms(v));
+    const int = (v) => (/^-?\d+$/.test(String(v).trim()) ? parseInt(String(v).trim(), 10) : String(v).trim());
 
-    // ------------------------------------------------------------------ page swap and polling
+    // ------------------------------------------------------------------ the API
+
+    class ApiError extends Error {
+        constructor(status, message, data) {
+            super(message);
+            this.status = status;
+            this.data = data;
+        }
+    }
+
+    const csrf = () => $('meta[name="csrf-token"]')?.content || $('input[name="csrf_token"]')?.value || '';
+
+    // api: JSON in and out. Without a connection the design's notice appears; an expired
+    // session (401) goes to the login.
+    async function api(path, { method = 'GET', body } = {}) {
+        const headers = { Accept: 'application/json', 'X-CSRF-Token': csrf() };
+        if (body !== undefined) headers['Content-Type'] = 'application/json';
+        let res;
+        try {
+            res = await fetch(path, { method, credentials: 'same-origin', headers, body: body === undefined ? undefined : JSON.stringify(body) });
+        } catch {
+            ui().checkConnection();
+            throw new ApiError(0, 'PK95 Time ist gerade nicht erreichbar. Deine Eingaben bleiben stehen.');
+        }
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+        if (res.status === 401 && !path.startsWith('/login')) location.href = '/login';
+        if (!res.ok) throw new ApiError(res.status, (data && typeof data === 'object' && (data.error || data.message)) || 'Fehler ' + res.status + '.', data);
+        return data;
+    }
+
+    // busy: the button turns busy while fn runs (site/bausteine/knoepfe.html → Beschäftigt).
+    async function busy(button, fn) {
+        if (button?.disabled) return undefined;
+        button?.setAttribute('aria-busy', 'true');
+        if (button) button.disabled = true;
+        try {
+            return await fn();
+        } finally {
+            button?.removeAttribute('aria-busy');
+            if (button) button.disabled = false;
+        }
+    }
+
+    // ------------------------------------------------------------------ field errors
+
+    const sprite = () => ($('svg.pk-icon use')?.getAttribute('href') || '/ui/icons.svg').split('#')[0];
+    let errorIDs = 0;
+
+    function clearErrors(form) {
+        $$('[data-error]', form).forEach((slot) => { slot.hidden = true; slot.textContent = ''; });
+        $$('[aria-invalid="true"]', form).forEach((c) => c.removeAttribute('aria-invalid'));
+    }
+
+    // fieldError: the message under the field (site/bausteine/formulare.html); false without a slot
+    function fieldError(form, key, msg) {
+        const slot = form.querySelector('[data-error="' + CSS.escape(key) + '"]');
+        if (!slot) return false;
+        slot.id ||= 'tm-error-' + ++errorIDs;
+        slot.innerHTML = '<svg class="pk-icon" aria-hidden="true"><use href="' + sprite() + '#warn"/></svg>';
+        slot.append(' ' + msg);
+        slot.hidden = false;
+        const control = form.querySelector('[name="' + CSS.escape(key) + '"]:not([disabled])');
+        if (control) {
+            control.setAttribute('aria-invalid', 'true');
+            control.setAttribute('aria-describedby', slot.id);
+        }
+        return true;
+    }
+
+    // fail: field errors of a 422 at their fields, everything else as a message
+    function fail(e, form, map = (k) => k) {
+        const fields = e?.status === 422 && e.data && typeof e.data === 'object' ? e.data.fields : null;
+        if (form && fields && Object.keys(fields).length > 0) {
+            let shown = false;
+            for (const [k, v] of Object.entries(fields)) shown = fieldError(form, map(k), v) || shown;
+            if (shown) return;
+        }
+        toast('error', e?.message || 'PK95 Time antwortet nicht.');
+    }
+
+    document.addEventListener('input', (e) => {
+        const control = e.target;
+        if (!(control instanceof Element) || control.getAttribute('aria-invalid') !== 'true') return;
+        const slot = control.form?.querySelector('[data-error="' + CSS.escape(control.name) + '"]');
+        if (slot) { slot.hidden = true; control.removeAttribute('aria-invalid'); }
+    });
+
+    // ------------------------------------------------------------------ swap and live refresh
 
     let loading = null;
+    let refreshTimer = null;
 
-    // swap: loads url and replaces [data-page]; the focused field keeps its focus and caret.
+    // swap: loads url and replaces [data-page]; the focused field keeps its focus and caret,
+    // sorted tables keep their order.
     async function swap(url) {
         const target = url || location.pathname + location.search;
         loading?.abort();
@@ -32,7 +130,7 @@
         try {
             res = await fetch(target, { credentials: 'same-origin', headers: { Accept: 'text/html' }, signal: ctl.signal });
         } catch (e) {
-            if (e.name !== 'AbortError') console.warn('PK95 Time: Seite nicht geladen', e);
+            if (e.name !== 'AbortError') ui().checkConnection();
             return;
         } finally {
             if (loading === ctl) loading = null;
@@ -41,16 +139,25 @@
             location.href = '/login';
             return;
         }
+        if (res.status >= 500) ui().checkConnection();
         if (!res.ok) return;
         const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
         const next = doc.querySelector('[data-page]');
         const now = document.querySelector('[data-page]');
         if (!next || !now) return;
+        const sorted = $$('table[id] th[aria-sort]', now).map((th) => [th.closest('table').id, th.cellIndex, th.getAttribute('aria-sort')]);
         const active = document.activeElement;
         const id = active && now.contains(active) ? active.id : '';
         const sel = id && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
         document.title = doc.title;
         now.replaceWith(document.adoptNode(next));
+        for (const [table, index, dir] of sorted) {
+            const th = document.getElementById(table)?.tHead?.rows[0]?.cells[index];
+            const button = th?.querySelector('button');
+            if (!button || th.getAttribute('aria-sort') === dir) continue;
+            button.click();
+            if (th.getAttribute('aria-sort') !== dir) button.click();
+        }
         if (id) {
             const el = document.getElementById(id);
             if (el) {
@@ -58,445 +165,734 @@
                 if (sel) try { el.setSelectionRange(...sel); } catch { /* not a text field */ }
             }
         }
+        startPage();
+        scheduleRefresh();
     }
 
-    // busy: a dialog, a confirmation or a focused field on the page: no refresh now.
-    function busy() {
-        if (document.hidden || window.Alpine?.store('confirm')?.open) return true;
-        if (document.querySelector('[data-modal]')) return true;
+    // pageBusy: a dialog, a hidden tab or a focused field: no refresh now.
+    function pageBusy() {
+        if (document.hidden || document.querySelector('dialog[open]')) return true;
         const a = document.activeElement;
-        return !!(a && a.closest('[data-page]') && a.matches('input, select, textarea'));
+        return !!(a && a.closest('[data-page]') && a.matches('input, select, textarea, .pk-combo *'));
     }
 
-    // links that change only the query (Zeitraum, Fenster): swap instead of a full load
-    document.addEventListener('click', (e) => {
-        const a = e.target.closest('a[data-swap]');
-        if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        history.pushState(null, '', a.href);
-        swap(a.href);
-    });
+    // scheduleRefresh: every data-refresh seconds of the page (0 or none: never)
+    function scheduleRefresh() {
+        clearTimeout(refreshTimer);
+        const seconds = Number(document.querySelector('[data-page]')?.dataset.refresh || 0);
+        if (seconds <= 0) return;
+        refreshTimer = setTimeout(() => (pageBusy() ? scheduleRefresh() : swap()), seconds * 1000);
+    }
+
+    document.addEventListener('pk-online', () => swap());
     window.addEventListener('popstate', () => swap());
 
-    // the answer of a failed request: field errors into errors (with prefix, mapped), the rest as a notice
-    function fail(e, errors, prefix = '', map = (k) => k) {
-        const fields = e?.status === 422 && e.data && typeof e.data === 'object' ? e.data.fields : null;
-        if (fields && Object.keys(fields).length > 0) {
-            for (const [k, v] of Object.entries(fields)) errors[prefix + map(k)] = v;
-            return;
+    // the period switchers: one query parameter, then swap (site/bausteine/navigation.html → Umschalter)
+    document.addEventListener('pk-change', (e) => {
+        const group = e.target.closest?.('[data-range]');
+        if (!group) return;
+        const u = new URL(location.href);
+        u.searchParams.set(group.dataset.range, e.detail.value);
+        history.pushState(null, '', u);
+        swap(u.pathname + u.search);
+    });
+
+    // the host clock, ticking from the time of the last answer
+    setInterval(() => {
+        for (const el of $$('[data-clock-at]')) {
+            if (!el.dataset.skew) el.dataset.skew = String(Number(el.dataset.clockAt) - Date.now());
+            el.textContent = new Date(Date.now() + Number(el.dataset.skew)).toLocaleTimeString('de-DE');
         }
-        pk95.notice('error', e?.message || 'PK95 Time antwortet nicht.');
+    }, 1000);
+
+    // ------------------------------------------------------------------ Clients
+
+    let searchTimer = null;
+    function search(q) {
+        const u = new URL(location.href);
+        q = q.trim();
+        if (q) u.searchParams.set('suche', q); else u.searchParams.delete('suche');
+        history.replaceState(null, '', u);
+        swap(u.pathname + u.search);
+    }
+    document.addEventListener('input', (e) => {
+        if (!e.target.matches?.('[data-client-search]')) return;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => search(e.target.value), 300);
+    });
+
+    async function clearCounters() {
+        const yes = await ui().confirm({ title: 'Zähler aller Clients zurücksetzen?', button: 'Zurücksetzen',
+            text: 'Die gespeicherten Anfragen und Abweisungen aller Clients werden gelöscht. Die Statistik der Anfragen bleibt.' });
+        if (!yes) return;
+        try {
+            await api('/api/clients', { method: 'DELETE' });
+            toast('success', 'Zähler der Clients zurückgesetzt.');
+            swap();
+        } catch (e) { fail(e); }
     }
 
-    const int = (v) => (/^-?\d+$/.test(String(v).trim()) ? parseInt(String(v).trim(), 10) : String(v).trim());
-    const clear = (errors) => { for (const k of Object.keys(errors)) delete errors[k]; };
+    // ------------------------------------------------------------------ the network wizard (NetworkWizard.php)
 
-    document.addEventListener('alpine:init', () => {
-        const Alpine = window.Alpine;
+    // control: the field of a family that counts in the current mode
+    const control = (form, name) => form.querySelector('[name="' + name + '"]:not([disabled])');
 
-        // ------------------------------------------------------------------ the page
+    function networkForm(form) {
+        if (form.dataset.ready) return;
+        form.dataset.ready = '1';
+        const net = JSON.parse(form.dataset.network || '{}');
+        const d = net.defaults || {};
+        const hostIps = (family) => (d.host_ips || []).filter((ip) => (family === 6) === ip.includes(':'));
+        const mode = () => (form.elements.ip_mode.value === 'existing' ? 'existing' : 'managed');
+        const suggested = (m) => (m !== 'existing' ? d.ipv4 || '' : 'existing_ipv4' in d ? d.existing_ipv4 || '' : hostIps(4)[0] || '');
 
-        // timePage(seconds): refreshes the page every n seconds (0 = never); the actions of the clients page
-        Alpine.data('timePage', (seconds = 0) => ({
-            timer: null,
-            init() {
-                if (seconds > 0) this.timer = setInterval(() => { if (!busy()) swap(); }, seconds * 1000);
-            },
-            destroy() { clearInterval(this.timer); },
-            search(q) {
-                const u = new URL(location.href);
-                q = q.trim();
-                if (q) u.searchParams.set('suche', q); else u.searchParams.delete('suche');
-                history.replaceState(null, '', u);
-                swap(u.pathname + u.search);
-            },
-            clearCounters() {
-                this.$store.confirm.ask({
-                    title: 'Zähler zurücksetzen?',
-                    text: 'Die gespeicherten Anfragen und Abweisungen aller Clients werden gelöscht. Die Statistik der Anfragen bleibt.',
-                    button: 'Zurücksetzen',
-                    ok: async () => {
-                        try {
-                            await pk95.api('/api/clients', { method: 'DELETE' });
-                            pk95.notice('success', 'Zähler der Clients zurückgesetzt.');
-                            swap();
-                        } catch (e) { fail(e, {}); }
-                    },
-                });
-            },
-        }));
-
-        // timeClock(ms): the clock of the host, ticking from the time of the last answer
-        Alpine.data('timeClock', (at) => ({
-            t: '',
-            timer: null,
-            init() {
-                const skew = at - Date.now();
-                const tick = () => { this.t = new Date(Date.now() + skew).toLocaleTimeString('de-DE'); };
-                tick();
-                this.timer = setInterval(tick, 1000);
-            },
-            destroy() { clearInterval(this.timer); },
-        }));
-
-        // ------------------------------------------------------------------ the network wizard (NetworkWizard.php)
-
-        Alpine.data('timeNetwork', (network) => ({
-            net: { ip_mode: network.ip_mode === 'existing' ? 'existing' : 'managed', ipv4: network.ipv4 || '', ipv6: network.ipv6 || '', dns_name: network.dns_name || '' },
-            defaults: network.defaults || {},
-            checks: {},
-            errors: {},
-            busy: false,
-            init() {
-                if (this.net.ipv4 === '') this.net.ipv4 = this.suggested(this.net.ip_mode);
-            },
-            hostIps(family) {
-                return (this.defaults.host_ips || []).filter((ip) => (family === 6) === ip.includes(':'));
-            },
-            suggested(mode) {
-                if (mode !== 'existing') return this.defaults.ipv4 || '';
-                return 'existing_ipv4' in this.defaults ? this.defaults.existing_ipv4 || '' : this.hostIps(4)[0] || '';
-            },
-            modeChanged() {
-                this.net.ipv4 = this.suggested(this.net.ip_mode);
-                this.net.ipv6 = '';
-                this.checks = {};
-                delete this.errors.ipv4;
-                delete this.errors.ipv6;
-            },
-            checkText(c) {
-                return c.message || (c.ok ? 'Die Adresse ' + c.ip + ' ist frei.' : 'Die Adresse ' + c.ip + ' ist nicht frei.');
-            },
-            async probe(family) {
-                const ip = this.net[family].trim();
-                const q = new URLSearchParams({ ip, mode: this.net.ip_mode });
-                try {
-                    const r = await pk95.api('/api/network/check?' + q);
-                    this.checks[family] = { ip: r.ip || ip, ok: !!r.ok, port_in_use: !!r.port_in_use, message: r.message || '' };
-                    return this.checks[family];
-                } catch (e) {
-                    fail(e, this.errors, '', (k) => (k === 'ip' ? family : k));
-                    return null;
-                }
-            },
-            async check(family) {
-                delete this.errors[family];
-                if (this.net[family].trim() === '') {
-                    this.errors[family] = 'Bitte eine Adresse angeben.';
-                    return;
-                }
-                this.busy = true;
-                await this.probe(family);
-                this.busy = false;
-            },
-            async save() {
-                clear(this.errors);
-                const mode = this.net.ip_mode === 'existing' ? 'existing' : 'managed';
-                const ipv4 = this.net.ipv4.trim();
-                const ipv6 = this.net.ipv6.trim();
-                const dns = this.net.dns_name.trim().toLowerCase().replace(/\.$/, '');
-                if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ipv4) || ipv4.split('.').some((n) => Number(n) > 255)) {
-                    this.errors.ipv4 = 'Bitte eine IPv4-Adresse angeben.';
-                }
-                if (ipv6 !== '' && !/^[0-9a-fA-F:.]+$/.test(ipv6)) {
-                    this.errors.ipv6 = 'Bitte eine IPv6-Adresse angeben oder das Feld leer lassen.';
-                }
-                if (Object.keys(this.errors).length > 0) return;
-                this.busy = true;
-                try {
-                    const current = await pk95.api('/api/network');
-                    // check the addresses that change before the app touches the network
-                    for (const [family, ip] of [['ipv4', ipv4], ['ipv6', ipv6]]) {
-                        if (ip === '' || (current[family] === ip && current.ip_mode === mode)) continue;
-                        const c = await this.probe(family);
-                        if (c === null) return;
-                        if (!c.ok) this.errors[family] = c.message || 'Die Adresse ist nicht frei.';
-                    }
-                    if (Object.keys(this.errors).length > 0) return;
-                    await pk95.api('/api/network', { method: 'PUT', body: { ip_mode: mode, ipv4, ipv6, dns_name: dns } });
-                    const changed = current.ipv4 !== ipv4 || current.ipv6 !== ipv6 || current.ip_mode !== mode;
-                    pk95.notice('success', changed
-                        ? 'Adresse gespeichert. chronyd startet neu, nach wenigen Sekunden antwortet der Zeitserver auf ' + ipv4 + '.'
-                        : 'DNS-Name gespeichert.');
-                    this.$dispatch('time-wizard-close');
-                    swap();
-                } catch (e) {
-                    fail(e, this.errors);
-                } finally {
-                    this.busy = false;
-                }
-            },
-        }));
-
-        // ------------------------------------------------------------------ Zeitquellen (Sources.php)
-
-        const kinds = { preset: 'Vorlage', pool: 'Pool', server: 'Einzelner Server' };
-        const blank = () => ({ kind: 'preset', preset: '', address: '', name: '', nts: false, iburst: true, prefer: false,
-            max_sources: '4', min_poll: '6', max_poll: '10', enabled: true });
-
-        Alpine.data('timeSources', (presets) => ({
-            presets: presets || [],
-            usedPresets: [],
-            open: false,
-            isNew: true,
-            id: null,
-            form: blank(),
-            errors: {},
-            rowErrors: {},
-            general: '',
-            busy: false,
-            testing: false,
-            tested: null,
-            timer: null,
-            init() {
-                this.timer = setInterval(() => { if (!busy() && !this.open && !this.busy && !this.tested) swap(); }, 30000);
-            },
-            destroy() { clearInterval(this.timer); },
-            ms, signedMs,
-            kindLabel(k) { return kinds[k] || k; },
-            preset() { return this.presets.find((p) => p.id === this.form.preset) || null; },
-            used(id) { return this.usedPresets.includes(id); },
-            isPool() { return this.form.kind === 'pool' || (this.form.kind === 'preset' && !!this.preset()?.pool); },
-            ntsPossible() { return this.form.kind !== 'preset' || !!this.preset()?.nts; },
-            label(f) {
-                if ((f.name || '').trim() !== '') return f.name.trim();
-                return f.kind === 'preset' ? this.preset()?.name || f.preset : f.address;
-            },
-            async create() {
-                try {
-                    const list = await pk95.api('/api/sources');
-                    this.usedPresets = (list.items || []).filter((s) => s.kind === 'preset').map((s) => s.preset);
-                } catch (e) { fail(e, {}); return; }
-                this.errors = {};
-                this.general = '';
-                this.tested = null;
-                this.form = blank();
-                const free = this.presets.find((p) => !this.used(p.id));
-                if (free) this.form.preset = free.id; else this.form.kind = 'pool';
-                this.isNew = true;
-                this.id = null;
-                this.open = true;
-            },
-            async edit(id) {
-                let s;
-                try { s = await pk95.api('/api/sources/' + id); } catch (e) { fail(e, {}); return; }
-                this.errors = {};
-                this.general = '';
-                this.tested = null;
-                this.form = {
-                    kind: s.kind || 'server', preset: s.preset || '', address: s.address || '', name: s.name || '',
-                    nts: !!s.nts, iburst: s.iburst !== false, prefer: !!s.prefer, max_sources: String(s.max_sources || 4),
-                    min_poll: String(s.min_poll ?? 6), max_poll: String(s.max_poll ?? 10), enabled: s.enabled !== false,
-                };
-                this.isNew = false;
-                this.id = id;
-                this.open = true;
-            },
-            kindChanged() { this.form.nts = false; this.errors = {}; },
-            presetChanged() { if (!this.preset()?.nts) this.form.nts = false; },
-            cancel() { this.open = false; this.errors = {}; this.general = ''; },
-            body() {
-                const f = this.form;
-                const b = {};
-                if (this.isNew) {
-                    b.kind = f.kind;
-                    if (f.kind === 'preset') b.preset = f.preset;
-                }
-                if (f.kind !== 'preset') b.address = f.address.trim().toLowerCase().replace(/\.$/, '');
-                Object.assign(b, { name: f.name.trim(), nts: !!f.nts, iburst: !!f.iburst, prefer: !!f.prefer });
-                if (this.isPool()) b.max_sources = int(f.max_sources);
-                return Object.assign(b, { min_poll: int(f.min_poll), max_poll: int(f.max_poll), enabled: !!f.enabled });
-            },
-            async save() {
-                this.errors = {};
-                this.general = '';
-                const label = this.label(this.form);
-                this.busy = true;
-                try {
-                    if (this.isNew) {
-                        await pk95.api('/api/sources', { method: 'POST', body: this.body() });
-                        pk95.notice('success', 'Zeitquelle „' + label + '“ angelegt. chrony fragt sie gleich ab.');
-                    } else {
-                        await pk95.api('/api/sources/' + this.id, { method: 'PUT', body: this.body() });
-                        pk95.notice('success', 'Zeitquelle „' + label + '“ gespeichert.');
-                    }
-                    this.open = false;
-                    swap();
-                } catch (e) {
-                    if (e?.status === 422 && e.data?.fields) {
-                        fail(e, this.errors);
-                        if (Object.keys(this.errors).length === 0) this.general = e.message;
-                    } else {
-                        this.general = e?.message || 'PK95 Time antwortet nicht.';
-                    }
-                } finally {
-                    this.busy = false;
-                }
-            },
-            async toggle(id, enabled, name) {
-                delete this.rowErrors[id];
-                this.busy = true;
-                try {
-                    await pk95.api('/api/sources/' + id, { method: 'PUT', body: { enabled: !enabled } });
-                    pk95.notice('success', 'Zeitquelle „' + name + '“ ' + (enabled ? 'ausgeschaltet.' : 'eingeschaltet.'));
-                    swap();
-                } catch (e) {
-                    const f = e?.status === 422 ? e.data?.fields : null;
-                    if (f?.enabled) this.rowErrors[id] = f.enabled; else fail(e, {});
-                } finally {
-                    this.busy = false;
-                }
-            },
-            remove(id, name) {
-                this.$store.confirm.ask({
-                    title: 'Zeitquelle löschen?',
-                    text: 'PK95 Time fragt „' + name + '“ nicht mehr ab.',
-                    button: 'Löschen',
-                    ok: async () => {
-                        try {
-                            await pk95.api('/api/sources/' + id, { method: 'DELETE' });
-                            pk95.notice('success', 'Zeitquelle „' + name + '“ gelöscht.');
-                            swap();
-                        } catch (e) { fail(e, {}); }
-                    },
-                });
-            },
-            async test(id) {
-                let s;
-                try { s = await pk95.api('/api/sources/' + id); } catch (e) { fail(e, {}); return; }
-                const address = s.kind === 'preset' ? this.presets.find((p) => p.id === s.preset)?.servers?.[0] || '' : s.address || '';
-                await this.probe(address, !!s.nts, s.name || address, null);
-            },
-            async testForm() {
-                delete this.errors.address;
-                const address = this.form.kind === 'preset' ? this.preset()?.servers?.[0] || '' : this.form.address.trim().toLowerCase();
-                if (address === '') {
-                    this.errors.address = 'Bitte einen Namen oder eine IP-Adresse angeben.';
-                    return;
-                }
-                await this.probe(address, !!this.form.nts, address, this.errors);
-            },
-            async probe(address, nts, label, errors) {
-                this.tested = null;
-                if (address === '') return;
-                this.testing = true;
-                try {
-                    const r = await pk95.api('/api/sources/test', { method: 'POST', body: { address, nts } });
-                    this.tested = Object.assign({ label, host: address }, r);
-                } catch (e) {
-                    fail(e, errors || {});
-                } finally {
-                    this.testing = false;
-                }
-            },
-        }));
-
-        // ------------------------------------------------------------------ Einstellungen (Settings.php)
-
-        const sections = { access: ['enabled', 'allow', 'deny'], ratelimit: ['ratelimit'], local: ['local'] };
-        const serverNotices = { access: 'Zugriff gespeichert.', ratelimit: 'Ratenlimit gespeichert.', local: 'Rückfallebene gespeichert.' };
-        const settingKeys = ['min_sources', 'offset_warn_ms', 'unsync_grace_minutes', 'source_unreachable_minutes', 'stats_days'];
-
-        const serverToForm = (v) => {
-            const r = v.ratelimit || {};
-            const l = v.local || {};
-            return {
-                enabled: !!v.enabled,
-                allow: (v.allow || []).join('\n'),
-                deny: (v.deny || []).join('\n'),
-                ratelimit: { enabled: !!r.enabled, interval: String(r.interval ?? 3), burst: String(r.burst ?? 8), leak: String(r.leak ?? 2) },
-                local: { enabled: !!l.enabled, stratum: String(l.stratum ?? 10), orphan: !!l.orphan },
-            };
+        // the selects of mode "existing": the addresses of the LXC
+        const options = (select, family, current) => {
+            const list = [];
+            if (family === 6) list.push(['', 'Ohne IPv6']);
+            for (const ip of hostIps(family)) list.push([ip, ip]);
+            if (family === 4 && hostIps(4).length === 0) list.push(['', 'Keine Adresse im LXC']);
+            if (current && !hostIps(family).includes(current)) list.push([current, current + ' (nicht im LXC)']);
+            select.replaceChildren(...list.map(([v, t]) => new Option(t, v)));
+            select.value = current;
         };
-        const lines = (text) => String(text || '').split(/[\s,]+/).map((x) => x.trim()).filter((x) => x !== '');
-        const serverToApi = (f) => ({
-            enabled: !!f.enabled,
-            allow: lines(f.allow),
-            deny: lines(f.deny),
-            ratelimit: { enabled: !!f.ratelimit.enabled, interval: int(f.ratelimit.interval), burst: int(f.ratelimit.burst), leak: int(f.ratelimit.leak) },
-            local: { enabled: !!f.local.enabled, stratum: int(f.local.stratum), orphan: !!f.local.orphan },
+        const fill = (m, first) => {
+            for (const [family, fam] of [['ipv4', 4], ['ipv6', 6]]) {
+                const keep = first && (net.ip_mode === 'existing') === (m === 'existing');
+                const v = keep ? net[family] || '' : '';
+                const value = family === 'ipv4' ? v || suggested(m) : v;
+                form.querySelector('input[name="' + family + '"]').value = m === 'existing' ? '' : value;
+                options(form.querySelector('select[name="' + family + '"]'), fam, m === 'existing' ? value : '');
+            }
+        };
+        const apply = () => {
+            const m = mode();
+            for (const el of $$('[data-mode-field]', form)) {
+                const on = el.dataset.modeField === m;
+                el.hidden = !on;
+                el.disabled = !on;
+            }
+            for (const el of $$('[data-mode-help]', form)) el.hidden = el.dataset.modeHelp !== m;
+            for (const el of $$('[data-ip-result]', form)) el.hidden = true;
+        };
+        form.elements.dns_name.value = net.dns_name || '';
+        fill(mode(), true);
+        apply();
+        form.elements.ip_mode.addEventListener('change', () => {
+            clearErrors(form);
+            fill(mode(), false);
+            apply();
         });
-        const settingsToForm = (v) => {
-            const s = { resolve_client_names: !!v.resolve_client_names };
-            for (const k of settingKeys) s[k] = String(v[k] ?? '');
-            return s;
-        };
+    }
 
-        Alpine.data('timeSettings', (server, settings, dnsName) => ({
-            server: serverToForm(server || {}),
-            s: settingsToForm(settings || {}),
-            dnsName: dnsName || '',
-            wizardOpen: false,
-            errors: {},
-            busy: false,
-            forget(prefix, keys) {
-                for (const k of Object.keys(this.errors)) {
-                    const [form, key] = k.split('.');
-                    if (form === prefix && keys.includes(key)) delete this.errors[k];
+    async function probe(form, family) {
+        const ip = control(form, family).value.trim();
+        const q = new URLSearchParams({ ip, mode: form.elements.ip_mode.value });
+        const r = await api('/api/network/check?' + q);
+        const c = { ip: r.ip || ip, ok: !!r.ok, port: !!r.port_in_use, message: r.message || '' };
+        const out = form.querySelector('[data-ip-result="' + family + '"]');
+        const state = out.firstElementChild;
+        state.className = 'pk-state pk-state--' + (!c.ok ? 'red' : c.port ? 'yellow' : 'green');
+        state.textContent = (c.message || (c.ok ? 'Die Adresse ' + c.ip + ' ist frei.' : 'Die Adresse ' + c.ip + ' ist nicht frei.')) +
+            (c.ok && c.port ? ' Speichern geht trotzdem; der Zeitserver antwortet erst, wenn der Port frei ist.' : '');
+        out.dataset.result = !c.ok ? 'taken' : c.port ? 'port' : 'ok';
+        out.hidden = false;
+        return c;
+    }
+
+    async function checkAddress(button) {
+        const form = button.form;
+        const family = button.dataset.ipCheck;
+        clearErrors(form);
+        if (control(form, family).value.trim() === '') {
+            fieldError(form, family, 'Bitte eine Adresse angeben.');
+            return;
+        }
+        await busy(button, async () => {
+            try { await probe(form, family); } catch (e) { fail(e, form, (k) => (k === 'ip' ? family : k)); }
+        });
+    }
+
+    async function saveNetwork(form, button) {
+        clearErrors(form);
+        const mode = form.elements.ip_mode.value === 'existing' ? 'existing' : 'managed';
+        const ipv4 = control(form, 'ipv4').value.trim();
+        const ipv6 = control(form, 'ipv6').value.trim();
+        const dns = form.elements.dns_name.value.trim().toLowerCase().replace(/\.$/, '');
+        let bad = false;
+        if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ipv4) || ipv4.split('.').some((n) => Number(n) > 255)) bad = fieldError(form, 'ipv4', 'Bitte eine IPv4-Adresse angeben, z. B. 192.0.2.123.');
+        if (ipv6 !== '' && !/^[0-9a-fA-F:.]+$/.test(ipv6)) bad = fieldError(form, 'ipv6', 'Bitte eine IPv6-Adresse angeben oder das Feld leer lassen.') || bad;
+        if (bad) return;
+        await busy(button, async () => {
+            try {
+                const current = await api('/api/network');
+                // check the addresses that change before the app touches the network
+                for (const [family, ip] of [['ipv4', ipv4], ['ipv6', ipv6]]) {
+                    if (ip === '' || (current[family] === ip && current.ip_mode === mode)) continue;
+                    const c = await probe(form, family);
+                    if (!c.ok) bad = fieldError(form, family, c.message || 'Die Adresse ist nicht frei.') || bad;
                 }
-            },
-            async saveServer(section) {
-                const keys = sections[section];
-                this.forget('server', keys);
-                const all = serverToApi(this.server);
-                const body = Object.fromEntries(keys.map((k) => [k, all[k]]));
-                this.busy = true;
-                try {
-                    const answer = await pk95.api('/api/server', { method: 'PUT', body });
-                    const form = serverToForm(answer);
-                    for (const k of keys) this.server[k] = form[k];
-                    pk95.notice('success', serverNotices[section] + (answer.restarted ? ' chronyd wurde neu gestartet.' : ''));
-                } catch (e) {
-                    fail(e, this.errors, 'server.', (k) => k.replace(/^(allow|deny)\.\d+$/, '$1'));
-                } finally {
-                    this.busy = false;
-                }
-            },
-            async saveSettings() {
-                this.forget('s', settingKeys.concat('resolve_client_names'));
-                const body = { resolve_client_names: !!this.s.resolve_client_names };
-                for (const k of settingKeys) body[k] = int(this.s[k]);
-                this.busy = true;
-                try {
-                    this.s = settingsToForm(await pk95.api('/api/settings', { method: 'PUT', body }));
-                    pk95.notice('success', 'Einstellungen gespeichert.');
-                } catch (e) {
-                    fail(e, this.errors, 's.');
-                } finally {
-                    this.busy = false;
-                }
-            },
-            async saveDnsName() {
-                delete this.errors.dns_name;
-                const name = this.dnsName.trim().toLowerCase().replace(/\.$/, '');
-                this.busy = true;
-                try {
-                    const n = await pk95.api('/api/network');
-                    const answer = await pk95.api('/api/network', { method: 'PUT',
-                        body: { ip_mode: n.ip_mode || 'managed', ipv4: n.ipv4 || '', ipv6: n.ipv6 || '', dns_name: name } });
-                    this.dnsName = answer.dns_name ?? name;
-                    pk95.notice('success', name === '' ? 'DNS-Name entfernt.' : 'DNS-Name gespeichert.');
-                    swap();
-                } catch (e) {
-                    fail(e, this.errors);
-                } finally {
-                    this.busy = false;
-                }
-            },
-            removeNetwork(text) {
-                this.$store.confirm.ask({
-                    title: 'Adresse entfernen?',
-                    text,
-                    button: 'Entfernen',
-                    ok: async () => {
-                        try {
-                            await pk95.api('/api/network', { method: 'DELETE' });
-                            pk95.notice('success', 'Adresse entfernt. PK95 Time gleicht nur noch die Uhr ab und beantwortet keine Anfragen.');
-                            swap();
-                        } catch (e) { fail(e, {}); }
-                    },
-                });
-            },
+                if (bad) return;
+                await api('/api/network', { method: 'PUT', body: { ip_mode: mode, ipv4, ipv6, dns_name: dns } });
+                const changed = current.ipv4 !== ipv4 || current.ipv6 !== ipv6 || current.ip_mode !== mode;
+                toast('success', changed
+                    ? 'Adresse gespeichert. chronyd startet neu, nach wenigen Sekunden antwortet der Zeitserver auf ' + ipv4 + '.'
+                    : 'DNS-Name gespeichert.');
+                swap();
+            } catch (e) { fail(e, form); }
+        });
+    }
+
+    // ------------------------------------------------------------------ Einstellungen (Settings.php)
+
+    const lines = (text) => String(text || '').split(/[\s,]+/).map((x) => x.trim()).filter((x) => x !== '');
+    const serverNotices = { access: 'Zugriff gespeichert.', ratelimit: 'Ratenlimit gespeichert.', local: 'Rückfallebene gespeichert.' };
+    const settingKeys = ['min_sources', 'offset_warn_ms', 'unsync_grace_minutes', 'source_unreachable_minutes', 'stats_days'];
+
+    function serverBody(form, section) {
+        const f = form.elements;
+        if (section === 'access') return { enabled: f.enabled.checked, allow: lines(f.allow.value), deny: lines(f.deny.value) };
+        if (section === 'ratelimit') {
+            return { ratelimit: { enabled: f['ratelimit.enabled'].checked, interval: int(f['ratelimit.interval'].value),
+                burst: int(f['ratelimit.burst'].value), leak: int(f['ratelimit.leak'].value) } };
+        }
+        return { local: { enabled: f['local.enabled'].checked, stratum: int(f['local.stratum'].value), orphan: f['local.orphan'].checked } };
+    }
+
+    // showServer: the saved values back into the form (the server may have normalised them)
+    function showServer(form, section, v) {
+        const f = form.elements;
+        if (section === 'access') {
+            f.enabled.checked = !!v.enabled;
+            f.allow.value = (v.allow || []).join('\n');
+            f.deny.value = (v.deny || []).join('\n');
+        } else if (section === 'ratelimit') {
+            const r = v.ratelimit || {};
+            f['ratelimit.enabled'].checked = !!r.enabled;
+            for (const k of ['interval', 'burst', 'leak']) if (r[k] !== undefined) f['ratelimit.' + k].value = r[k];
+        } else {
+            const l = v.local || {};
+            f['local.enabled'].checked = !!l.enabled;
+            if (l.stratum !== undefined) f['local.stratum'].value = l.stratum;
+            f['local.orphan'].checked = !!l.orphan;
+        }
+    }
+
+    async function saveServer(form, button) {
+        const section = form.dataset.serverForm;
+        clearErrors(form);
+        await busy(button, async () => {
+            try {
+                const answer = await api('/api/server', { method: 'PUT', body: serverBody(form, section) });
+                showServer(form, section, answer);
+                toast('success', serverNotices[section] + (answer.restarted ? ' chronyd wurde neu gestartet.' : ''));
+            } catch (e) { fail(e, form, (k) => k.replace(/^(allow|deny)\.\d+$/, '$1')); }
+        });
+    }
+
+    async function saveSettings(form, button) {
+        clearErrors(form);
+        const body = { resolve_client_names: form.elements.resolve_client_names.checked };
+        for (const k of settingKeys) body[k] = int(form.elements[k].value);
+        await busy(button, async () => {
+            try {
+                const v = await api('/api/settings', { method: 'PUT', body });
+                for (const k of settingKeys) if (v[k] !== undefined) form.elements[k].value = v[k];
+                form.elements.resolve_client_names.checked = !!v.resolve_client_names;
+                toast('success', 'Einstellungen gespeichert.');
+            } catch (e) { fail(e, form); }
+        });
+    }
+
+    async function saveDnsName(form, button) {
+        clearErrors(form);
+        const name = form.elements.dns_name.value.trim().toLowerCase().replace(/\.$/, '');
+        await busy(button, async () => {
+            try {
+                const n = await api('/api/network');
+                await api('/api/network', { method: 'PUT', body: { ip_mode: n.ip_mode || 'managed', ipv4: n.ipv4 || '', ipv6: n.ipv6 || '', dns_name: name } });
+                toast('success', name === '' ? 'DNS-Name entfernt.' : 'DNS-Name gespeichert.');
+                swap();
+            } catch (e) { fail(e, form); }
+        });
+    }
+
+    async function removeNetwork(button) {
+        const yes = await ui().confirm({ title: 'Adresse ' + button.dataset.address + ' entfernen?', text: button.dataset.text, button: 'Entfernen' });
+        if (!yes) return;
+        try {
+            await api('/api/network', { method: 'DELETE' });
+            toast('success', 'Adresse entfernt. PK95 Time gleicht nur noch die Uhr ab und beantwortet keine Anfragen.');
+            swap();
+        } catch (e) { fail(e); }
+    }
+
+    function showWizard(open) {
+        const wizard = $('[data-wizard]');
+        if (!wizard) return;
+        wizard.hidden = !open;
+        $('[data-network-view]').hidden = open;
+        if (open) $('select, input:not([disabled])', wizard)?.focus();
+        else swap(); // back to the saved values
+    }
+
+    // ------------------------------------------------------------------ Zeitquellen (Sources.php)
+
+    const kinds = { preset: 'Vorlage', pool: 'Pool', server: 'Einzelner Server' };
+    const source = { isNew: true, id: null, kind: 'preset', used: [] };
+
+    const dialog = () => document.getElementById('source-dialog');
+    const presets = () => JSON.parse(dialog()?.dataset.presets || '[]');
+    const sourceForm = () => $('[data-source-form]', dialog());
+
+    function sourceKind(form) { return source.isNew ? form.elements.kind.value : source.kind; }
+    function currentPreset(form) { return presets().find((p) => p.id === form.elements.preset.value) || null; }
+    function isPool(form) { const k = sourceKind(form); return k === 'pool' || (k === 'preset' && !!currentPreset(form)?.pool); }
+    function ntsPossible(form) { return sourceKind(form) !== 'preset' || !!currentPreset(form)?.nts; }
+    function sourceLabel(form) {
+        const name = form.elements.name.value.trim();
+        if (name !== '') return name;
+        return sourceKind(form) === 'preset' ? currentPreset(form)?.name || form.elements.preset.value : form.elements.address.value.trim();
+    }
+
+    // updateSource: what the dialog shows for the kind and preset
+    function updateSource(form) {
+        const kind = sourceKind(form);
+        for (const el of $$('[data-new-only]', form)) el.hidden = !source.isNew;
+        for (const el of $$('[data-edit-only]', form)) el.hidden = source.isNew;
+        for (const el of $$('[data-kind-show]', form)) el.hidden = !el.dataset.kindShow.split(' ').includes(kind) || (el.hasAttribute('data-new-only') && !source.isNew);
+        const p = kind === 'preset' ? currentPreset(form) : null;
+        const info = $('[data-preset-info]', form);
+        info.hidden = !p;
+        if (p) {
+            $('[data-preset-help]', info).textContent = p.help;
+            $('[data-preset-servers]', info).textContent = p.servers.join(', ');
+            $('[data-smear-hint]', info).hidden = !p.smear;
+        }
+        const pool = kind === 'pool';
+        $('[data-address-label]', form).textContent = pool ? 'Pool-Name' : 'Name oder IP-Adresse';
+        form.elements.address.placeholder = pool ? 'de.pool.ntp.org' : 'time.example.com';
+        $('[data-address-help]', form).textContent = pool
+            ? 'z. B. de.pool.ntp.org. chrony nutzt mehrere Server des Pools.'
+            : 'z. B. ptbtime1.ptb.de oder 192.0.2.1. Nicht die Adresse dieses Zeitservers.';
+        $('[data-pool-only]', form).hidden = !isPool(form);
+        const nts = $('[data-nts-only]', form);
+        nts.hidden = !ntsPossible(form);
+        if (nts.hidden) form.elements.nts.checked = false;
+    }
+
+    function fillPresets(form, selected) {
+        const list = presets();
+        const select = form.elements.preset;
+        select.replaceChildren(...list.map((p) => {
+            const taken = source.used.includes(p.id) && p.id !== selected;
+            const o = new Option(p.name + (taken ? ' – schon eingetragen' : ''), p.id);
+            o.disabled = taken;
+            return o;
         }));
+        if (list.length === 0) select.append(new Option('Keine Vorlagen', ''));
+        select.value = selected;
+    }
+
+    function openSource(form, title, submit) {
+        clearErrors(form);
+        $('[data-general]', form).hidden = true;
+        $('[data-form-test]', form).hidden = true;
+        document.getElementById('source-dialog-title').textContent = title;
+        $('[data-save-source]', form).textContent = submit;
+        updateSource(form);
+        const d = dialog();
+        delete d.dataset.dirty;
+        d.showModal();
+    }
+
+    function resetSource(form) {
+        form.reset();
+        const f = form.elements;
+        f.iburst.checked = true;
+        f.enabled.checked = true;
+        f.max_sources.value = '4';
+        f.min_poll.value = '6';
+        f.max_poll.value = '10';
+    }
+
+    async function createSource(button) {
+        await busy(button, async () => {
+            try {
+                const list = await api('/api/sources');
+                source.used = (list.items || []).filter((s) => s.kind === 'preset').map((s) => s.preset);
+            } catch (e) { fail(e); return; }
+            const form = sourceForm();
+            resetSource(form);
+            source.isNew = true;
+            source.id = null;
+            const free = presets().find((p) => !source.used.includes(p.id));
+            form.elements.kind.value = free ? 'preset' : 'pool';
+            fillPresets(form, free ? free.id : '');
+            openSource(form, 'Zeitquelle hinzufügen', 'Hinzufügen');
+        });
+    }
+
+    async function editSource(id) {
+        let s;
+        try { s = await api('/api/sources/' + id); } catch (e) { fail(e); return; }
+        const form = sourceForm();
+        resetSource(form);
+        source.isNew = false;
+        source.id = id;
+        source.kind = s.kind || 'server';
+        source.used = [];
+        fillPresets(form, s.preset || '');
+        const f = form.elements;
+        f.kind.value = source.kind;
+        f.address.value = s.address || '';
+        f.name.value = s.name || '';
+        f.nts.checked = !!s.nts;
+        f.iburst.checked = s.iburst !== false;
+        f.prefer.checked = !!s.prefer;
+        f.max_sources.value = String(s.max_sources || 4);
+        f.min_poll.value = String(s.min_poll ?? 6);
+        f.max_poll.value = String(s.max_poll ?? 10);
+        f.enabled.checked = s.enabled !== false;
+        const p = currentPreset(form);
+        $('[data-kind-text]', form).textContent = 'Art: ' + (kinds[source.kind] || source.kind) +
+            (source.kind === 'preset' && p ? ' „' + p.name + '“' : '') + '. Art und Vorlage lassen sich nicht ändern.';
+        openSource(form, 'Zeitquelle „' + sourceLabel(form) + '“', 'Speichern');
+    }
+
+    function sourceBody(form) {
+        const f = form.elements;
+        const kind = sourceKind(form);
+        const b = {};
+        if (source.isNew) {
+            b.kind = kind;
+            if (kind === 'preset') b.preset = f.preset.value;
+        }
+        if (kind !== 'preset') b.address = f.address.value.trim().toLowerCase().replace(/\.$/, '');
+        Object.assign(b, { name: f.name.value.trim(), nts: f.nts.checked, iburst: f.iburst.checked, prefer: f.prefer.checked });
+        if (isPool(form)) b.max_sources = int(f.max_sources.value);
+        return Object.assign(b, { min_poll: int(f.min_poll.value), max_poll: int(f.max_poll.value), enabled: f.enabled.checked });
+    }
+
+    async function saveSource(form, button) {
+        clearErrors(form);
+        const general = $('[data-general]', form);
+        general.hidden = true;
+        const label = sourceLabel(form);
+        await busy(button, async () => {
+            try {
+                if (source.isNew) {
+                    await api('/api/sources', { method: 'POST', body: sourceBody(form) });
+                    toast('success', 'Zeitquelle „' + label + '“ angelegt. chrony fragt sie gleich ab.');
+                } else {
+                    await api('/api/sources/' + source.id, { method: 'PUT', body: sourceBody(form) });
+                    toast('success', 'Zeitquelle „' + label + '“ gespeichert.');
+                }
+                delete dialog().dataset.dirty;
+                dialog().close();
+                swap();
+            } catch (e) {
+                const fields = e?.status === 422 && e.data?.fields;
+                let shown = false;
+                if (fields) for (const [k, v] of Object.entries(fields)) shown = fieldError(form, k, v) || shown;
+                if (!shown) {
+                    general.firstElementChild.textContent = e?.message || 'PK95 Time antwortet nicht.';
+                    general.hidden = false;
+                }
+            }
+        });
+    }
+
+    function testText(r, host) {
+        if (!r.ok) return host + ': ' + (r.message || 'antwortet nicht.');
+        return host + ' antwortet' + (r.address && r.address !== host ? ' (' + r.address + ')' : '') + ': Stratum ' + (r.stratum || 0) +
+            ', Abweichung ' + signedMs(r.offset_ms) + ', Laufzeit ' + ms(r.delay_ms || 0) + (r.nts ? ', mit NTS' : '') + '.' + (r.message ? ' ' + r.message : '');
+    }
+
+    async function testForm(form, button) {
+        clearErrors(form);
+        const out = $('[data-form-test]', form);
+        out.hidden = true;
+        const address = sourceKind(form) === 'preset' ? currentPreset(form)?.servers?.[0] || '' : form.elements.address.value.trim().toLowerCase();
+        if (address === '') {
+            fieldError(form, 'address', 'Bitte einen Namen oder eine IP-Adresse angeben.');
+            return;
+        }
+        await busy(button, async () => {
+            try {
+                const r = await api('/api/sources/test', { method: 'POST', body: { address, nts: form.elements.nts.checked } });
+                out.firstElementChild.className = 'pk-state pk-state--' + (r.ok ? 'green' : 'red');
+                out.firstElementChild.textContent = testText(r, address);
+                out.dataset.testResult = r.ok ? 'ok' : 'failed';
+                out.hidden = false;
+            } catch (e) { fail(e, form); }
+        });
+    }
+
+    async function testSource(button) {
+        await busy(button, async () => {
+            try {
+                const s = await api('/api/sources/' + button.dataset.sourceTest);
+                const address = s.kind === 'preset' ? presets().find((p) => p.id === s.preset)?.servers?.[0] || '' : s.address || '';
+                if (address === '') return;
+                const r = await api('/api/sources/test', { method: 'POST', body: { address, nts: !!s.nts } });
+                toast(r.ok ? 'success' : 'error', testText(r, address));
+            } catch (e) { fail(e); }
+        });
+    }
+
+    async function toggleSource(sw) {
+        const on = sw.getAttribute('aria-checked') === 'true';
+        const name = sw.dataset.name;
+        const err = $('[data-row-error]', sw.closest('[data-source]'));
+        err.hidden = true;
+        sw.disabled = true;
+        try {
+            await api('/api/sources/' + sw.dataset.sourceToggle, { method: 'PUT', body: { enabled: on } });
+            toast('success', 'Zeitquelle „' + name + '“ ' + (on ? 'eingeschaltet.' : 'ausgeschaltet.'));
+            swap();
+        } catch (e) {
+            sw.setAttribute('aria-checked', String(!on));
+            const f = e?.status === 422 ? e.data?.fields : null;
+            if (f?.enabled) { err.textContent = f.enabled; err.hidden = false; } else fail(e);
+        } finally {
+            sw.disabled = false;
+        }
+    }
+
+    async function deleteSource(button) {
+        const name = button.dataset.name;
+        const yes = await ui().confirm({ title: 'Zeitquelle „' + name + '“ löschen?', text: 'PK95 Time fragt diese Quelle danach nicht mehr ab.', button: 'Löschen' });
+        if (!yes) return;
+        try {
+            await api('/api/sources/' + button.dataset.sourceDelete, { method: 'DELETE' });
+            toast('success', 'Zeitquelle „' + name + '“ gelöscht.');
+            swap();
+        } catch (e) { fail(e); }
+    }
+
+    // ------------------------------------------------------------------ passkeys (passkeys.go)
+
+    const b64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')), (c) => c.charCodeAt(0)).buffer;
+    const enc = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+    const webauthn = () => window.isSecureContext && typeof window.PublicKeyCredential === 'function';
+    const aborted = (e) => ['NotAllowedError', 'AbortError'].includes(e?.name);
+
+    async function createCredential(o) {
+        const c = await navigator.credentials.create({ publicKey: { ...o, challenge: b64(o.challenge), user: { ...o.user, id: b64(o.user.id) },
+            excludeCredentials: (o.excludeCredentials || []).map((x) => ({ ...x, id: b64(x.id) })) } });
+        return { id: c.id, rawId: enc(c.rawId), type: c.type, authenticatorAttachment: c.authenticatorAttachment || undefined,
+            clientExtensionResults: c.getClientExtensionResults(),
+            response: { attestationObject: enc(c.response.attestationObject), clientDataJSON: enc(c.response.clientDataJSON),
+                transports: c.response.getTransports ? c.response.getTransports() : undefined } };
+    }
+
+    async function getCredential(o) {
+        const allow = (o.allowCredentials || []).map((x) => ({ ...x, id: b64(x.id) }));
+        const c = await navigator.credentials.get({ publicKey: { ...o, challenge: b64(o.challenge), allowCredentials: allow.length ? allow : undefined } });
+        return { id: c.id, rawId: enc(c.rawId), type: c.type, authenticatorAttachment: c.authenticatorAttachment || undefined,
+            clientExtensionResults: c.getClientExtensionResults(),
+            response: { authenticatorData: enc(c.response.authenticatorData), clientDataJSON: enc(c.response.clientDataJSON),
+                signature: enc(c.response.signature), userHandle: c.response.userHandle ? enc(c.response.userHandle) : undefined } };
+    }
+
+    function explain(e, fallback) {
+        if (e?.name === 'InvalidStateError') return 'Auf diesem Gerät gibt es schon einen Passkey für dein Konto.';
+        if (e instanceof ApiError) {
+            if (e.status === 403 && e.message) return e.message;
+            if (e.status === 401 || e.status === 403) return 'Die Sitzung ist abgelaufen. Bitte lade die Seite neu.';
+            if (e.status === 429) return 'Zu viele Versuche. Bitte warte einen Moment.';
+            if (e.status === 422) return e.message || fallback;
+            if (e.status === 0) return e.message;
+            return 'Die App hat nicht richtig geantwortet. Bitte versuche es noch einmal.';
+        }
+        return 'Das hat nicht geklappt. Bitte versuche es noch einmal.';
+    }
+
+    function showError(el, text) {
+        el.textContent = text;
+        el.hidden = !text;
+    }
+
+    // the login page: "Mit Passkey anmelden" only when the app offers passkeys
+    async function passkeyLogin(box) {
+        if (box.dataset.ready || !webauthn()) return;
+        box.dataset.ready = '1';
+        try { await api('/login/passkey/options'); } catch { return; }
+        box.hidden = false;
+        const err = $('[data-passkey-error]', box);
+        $('[data-passkey-signin]', box).addEventListener('click', (e) => busy(e.currentTarget, async () => {
+            showError(err, '');
+            try {
+                const { options } = await api('/login/passkey/options');
+                const credential = await getCredential(options);
+                const { redirect } = await api('/login/passkey', { method: 'POST', body: { credential, remember: !!$('#remember_me')?.checked } });
+                location.assign(redirect || '/');
+            } catch (x) {
+                if (!aborted(x)) showError(err, explain(x, 'Dieser Passkey gilt hier nicht (mehr). Melde dich mit deinem Passwort an und lege ihn neu an.'));
+            }
+        }));
+    }
+
+    const when = (s) => (s ? new Date(s * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+    // the passkeys page: list, add (after the password when the app asks for it), remove
+    function passkeyPage(box) {
+        if (box.dataset.ready) return;
+        box.dataset.ready = '1';
+        const list = $('[data-passkey-list]', box);
+        const body = $('[data-passkeys-body]', box);
+        const err = $('[data-passkey-error]', box);
+        const add = $('[data-passkey-add]', box);
+        const confirmForm = $('[data-passkey-confirm]', box);
+        const hint = $('[data-passkey-hint]', box);
+        let reason = !window.isSecureContext ? 'Passkeys brauchen eine Adresse mit HTTPS. Öffne die App über ihre Domain.'
+            : !webauthn() ? 'Dieser Browser unterstützt keine Passkeys.' : '';
+        let available = true;
+        let pending = null;
+
+        const render = (items) => {
+            $('[data-passkeys-loading]', box).hidden = true;
+            list.replaceChildren(...items.map((p) => {
+                const li = document.createElement('li');
+                li.dataset.passkey = p.id;
+                li.innerHTML = '<svg class="pk-icon" aria-hidden="true"><use href="' + sprite() + '#key"/></svg><div><b></b><small></small></div>' +
+                    '<button type="button" class="pk-iconbtn pk-iconbtn--red" data-pk-tip="Entfernen"><svg class="pk-icon" aria-hidden="true"><use href="' + sprite() + '#trash"/></svg></button>';
+                li.querySelector('b').textContent = p.name;
+                li.querySelector('small').textContent = [p.authenticator, p.created_at ? 'angelegt ' + when(p.created_at) : '',
+                    p.last_used_at ? 'zuletzt benutzt ' + when(p.last_used_at) : 'noch nicht benutzt'].filter(Boolean).join(' · ');
+                const button = li.querySelector('button');
+                button.setAttribute('aria-label', 'Passkey ' + p.name + ' entfernen');
+                button.addEventListener('click', () => remove(p, button));
+                return li;
+            }));
+            list.hidden = items.length === 0;
+            body.hidden = false;
+            $('[data-passkey-empty]', box).hidden = items.length > 0 || !available || !!reason;
+            hint.hidden = !reason;
+            hint.firstElementChild.textContent = reason;
+            add.hidden = !available || !!reason || !!pending;
+        };
+        const load = async () => {
+            try {
+                render(await api('/account/passkeys'));
+            } catch (e) {
+                if (e instanceof ApiError && e.status === 404) {
+                    available = false;
+                    reason = e.message || 'Passkeys sind hier nicht eingerichtet: Die App braucht dafür ihre Adresse mit HTTPS (PK95_UI_URL).';
+                } else showError(err, explain(e, ''));
+                render([]);
+            }
+        };
+        const run = async (fn, button) => busy(button, async () => {
+            showError(err, '');
+            try {
+                const text = await fn();
+                await load();
+                toast('success', text);
+            } catch (e) {
+                if (e instanceof ApiError && e.status === 423) {
+                    pending = fn;
+                    add.hidden = true;
+                    confirmForm.hidden = false;
+                    confirmForm.elements.password.focus();
+                } else if (!aborted(e)) showError(err, explain(e, 'Der Passkey ließ sich nicht anlegen. Bitte versuche es noch einmal.'));
+            }
+        });
+        const remove = async (p, button) => {
+            const yes = await ui().confirm({ title: 'Passkey „' + p.name + '“ entfernen?', button: 'Entfernen',
+                text: 'Mit „' + p.name + '“ kannst du dich danach nicht mehr anmelden. Den Eintrag auf deinem Gerät löschst du dort selbst.' });
+            if (yes) run(async () => { await api('/account/passkeys/' + encodeURIComponent(p.id), { method: 'DELETE' }); return 'Passkey entfernt.'; }, button);
+        };
+        add.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const name = add.elements.name.value.trim();
+            if (name === '') { showError(err, 'Bitte gib dem Passkey einen Namen.'); return; }
+            run(async () => {
+                const { options } = await api('/account/passkeys/options');
+                const credential = await createCredential(options);
+                await api('/account/passkeys', { method: 'POST', body: { name, credential } });
+                add.reset();
+                return 'Passkey hinzugefügt. Du kannst dich ab jetzt damit anmelden.';
+            }, e.submitter);
+        });
+        const closeConfirm = () => {
+            confirmForm.reset();
+            confirmForm.hidden = true;
+            pending = null;
+            add.hidden = !available || !!reason;
+        };
+        confirmForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            busy(e.submitter, async () => {
+                showError(err, '');
+                try {
+                    await api('/account/confirm', { method: 'POST', body: { password: confirmForm.elements.password.value } });
+                } catch (x) { showError(err, explain(x, 'Das Passwort ist falsch.')); return; }
+                const fn = pending;
+                closeConfirm();
+                await run(fn, null);
+            });
+        });
+        $('[data-passkey-cancel]', box).addEventListener('click', () => { closeConfirm(); showError(err, ''); });
+        load();
+    }
+
+    // ------------------------------------------------------------------ clicks and forms
+
+    document.addEventListener('click', (e) => {
+        const hit = (sel) => e.target.closest?.(sel);
+        let el;
+        if ((el = hit('[data-create-source]'))) createSource(el);
+        else if ((el = hit('[data-source-edit]'))) editSource(el.dataset.sourceEdit);
+        else if ((el = hit('[data-source-test]'))) testSource(el);
+        else if ((el = hit('[data-source-delete]'))) deleteSource(el);
+        else if ((el = hit('[data-test-form]'))) testForm(el.form, el);
+        else if ((el = hit('[data-ip-check]'))) checkAddress(el);
+        else if ((el = hit('[data-clear-counters]'))) clearCounters();
+        else if ((el = hit('[data-search-clear]'))) { const s = $('[data-client-search]'); if (s) s.value = ''; search(''); }
+        else if ((el = hit('[data-open-wizard]'))) showWizard(true);
+        else if ((el = hit('[data-wizard-close]'))) showWizard(false);
+        else if ((el = hit('[data-remove-network]'))) removeNetwork(el);
     });
+
+    document.addEventListener('pk-change', (e) => {
+        const sw = e.target.closest?.('[data-source-toggle]');
+        if (sw) toggleSource(sw);
+    });
+
+    document.addEventListener('change', (e) => {
+        const form = e.target.closest?.('[data-source-form]');
+        if (!form) return;
+        if (e.target.name === 'kind') form.elements.nts.checked = false;
+        if (e.target.name === 'kind' || e.target.name === 'preset') updateSource(form);
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && e.target.matches?.('[data-client-search]') && e.target.value !== '') {
+            e.target.value = '';
+            search('');
+        }
+    });
+
+    document.addEventListener('submit', (e) => {
+        const form = e.target;
+        const run = (fn) => { e.preventDefault(); fn(form, e.submitter); };
+        if (form.matches('[data-network-form]')) run(saveNetwork);
+        else if (form.matches('[data-server-form]')) run(saveServer);
+        else if (form.matches('[data-settings-form]')) run(saveSettings);
+        else if (form.matches('[data-dns-form]')) run(saveDnsName);
+        else if (form.matches('[data-source-form]')) run(saveSource);
+    });
+
+    // ------------------------------------------------------------------ start
+
+    function startPage() {
+        $$('[data-network-form]').forEach(networkForm);
+        $$('[data-passkey-login]').forEach(passkeyLogin);
+        $$('[data-passkeys]').forEach(passkeyPage);
+    }
+
+    startPage();
+    scheduleRefresh();
 })();

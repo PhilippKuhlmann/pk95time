@@ -1,6 +1,7 @@
 package web
 
 import (
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -10,24 +11,29 @@ import (
 )
 
 // The pages follow Core's Time pages (app/Modules/Time, resources/views/modules/time): same
-// titles, sections, columns, texts and order. What only Core can do (PK95 DNS records, the
-// PK95 AD hint, the skew to Core's clock) is left out.
+// titles, sections, columns, texts and order, laid out with the PK95 Design blocks. What only
+// Core can do (PK95 DNS records, the PK95 AD hint, the skew to Core's clock) is left out.
 
-// segment is one option of a switcher rendered as a link (the server marks the active one).
-type segment struct {
-	Label, Href string
-	On          bool
+// rangeView: a switcher (pk-segments) that sets one query parameter and reloads the page part.
+type rangeView struct {
+	Label, Param string
+	Items        []rangeItem
 }
 
-func segments(opts []option, active string, href func(v string) string) []segment {
-	out := make([]segment, len(opts))
-	for i, o := range opts {
-		out[i] = segment{Label: o.Label, Href: href(o.Value), On: o.Value == active}
+type rangeItem struct {
+	Value, Label string
+	On           bool
+}
+
+func makeRange(label, param string, opts []option, active string) rangeView {
+	v := rangeView{Label: label, Param: param}
+	for _, o := range opts {
+		v.Items = append(v.Items, rangeItem{Value: o.Value, Label: o.Label, On: o.Value == active})
 	}
-	return out
+	return v
 }
 
-// warningsView: the warnings partial; Here is the current page (no link to itself).
+// warningsView: the warnings as notes; Here is the current page (no button to itself).
 type warningsView struct {
 	Items []warning
 	Here  string
@@ -46,13 +52,59 @@ func warnings(ws []warning, only []string, here string) warningsView {
 
 // wizardView: the network wizard (partials/network-wizard of Core).
 type wizardView struct {
-	Network network
-	Submit  string // label of the button
-	Cancel  bool   // with "Abbrechen"
-	IPModes []option
+	Network  network
+	Mode     string // managed or existing
+	Submit   string // label of the button
+	Cancel   bool   // with "Abbrechen"
+	IPModes  []option
+	Families []wizardFamily
+}
+
+type wizardFamily struct {
+	Key, Title, Placeholder, HelpExisting, HelpManaged string
+}
+
+func makeWizard(n network, submit string, cancel bool) wizardView {
+	mode := "managed"
+	if n.IPMode == "existing" {
+		mode = "existing"
+	}
+	d := n.Defaults
+	help4 := "Keine freie Adresse gefunden. Trage eine Adresse außerhalb des DHCP-Bereichs ein."
+	switch d.IPv4Source {
+	case "env":
+		help4 = "Vorschlag aus der Einstellung PK95TIME_DEFAULT_IP."
+	case "probe":
+		help4 = "Vorschlag: die erste freie Adresse nach der des LXC. Sie muss außerhalb des DHCP-Bereichs des Routers liegen."
+	}
+	if d.Subnet4 != "" {
+		help4 += " Netz " + d.Subnet4
+		if d.Interface != "" {
+			help4 += " auf " + d.Interface
+		}
+		help4 += "."
+	}
+	help6 := "Die Schnittstelle hat kein IPv6-Präfix. Leer lassen für nur IPv4."
+	if len(d.Prefixes6) > 0 {
+		help6 = "Eine freie Adresse in " + strings.Join(d.Prefixes6, ", ") + ". Leer lassen für nur IPv4."
+	}
+	return wizardView{Network: n, Mode: mode, Submit: submit, Cancel: cancel, IPModes: ipModes, Families: []wizardFamily{
+		{"ipv4", "IPv4-Adresse des Zeitservers", "192.0.2.123", "Eine Adresse, die in Proxmox schon am LXC eingerichtet ist (etwa auf net1).", help4},
+		{"ipv6", "IPv6-Adresse (optional)", "2001:db8:5:1::123", "Leer lassen für nur IPv4.", help6},
+	}}
 }
 
 // ---------------------------------------------------------------- Übersicht
+
+// tile: a key figure on top of the overview (pk-tile); Tone only when the figure is good or bad.
+type tile struct {
+	Key, Href, Icon, Value, Label, Tone string
+}
+
+// addrView: a server address with its state as a word (the colour is never alone).
+type addrView struct {
+	Family, Address, State, Tone, Error string
+}
 
 type overviewView struct {
 	LoadError    string
@@ -61,9 +113,11 @@ type overviewView struct {
 	Unconfigured bool
 	NetworkError string
 	Wizard       wizardView
-	Ranges       []segment
+	Tiles        []tile
+	Addresses    []addrView
+	Range        rangeView
 	HasOffsets   bool
-	Chart        offsetChart
+	Chart        chartData
 	StatsError   string
 	NowMs        int64
 }
@@ -73,6 +127,19 @@ func rangeOf(r *http.Request) string {
 		return rg
 	}
 	return "24h"
+}
+
+// toneOf: the design colour of a state (green, yellow, red, blue, "" for gray).
+func toneOf(kind, state string) string {
+	l, ok := stateMaps[kind][state]
+	if !ok {
+		return ""
+	}
+	return map[string]string{"green": "green", "blue": "blue", "amber": "yellow", "rose": "red"}[l.Tone]
+}
+
+func hasWarning(ws []warning, code string) bool {
+	return slices.ContainsFunc(ws, func(w warning) bool { return w.Code == code })
 }
 
 func (h *Handler) overview(r *http.Request) (string, string, any) {
@@ -92,10 +159,67 @@ func (h *Handler) overview(r *http.Request) (string, string, any) {
 	if v.Unconfigured {
 		var n network
 		if v.NetworkError = h.get(r, "/api/network", nil, &n); v.NetworkError == "" {
-			v.Wizard = wizardView{Network: n, Submit: "Zeitserver einrichten", IPModes: ipModes}
+			v.Wizard = makeWizard(n, "Zeitserver einrichten", false)
 		}
 	}
-	v.Ranges = segments(ranges, rg, func(x string) string { return "/?bereich=" + x })
+
+	// key figures: each leads to its page
+	sync := badge("sync", st.Sync.State)
+	v.Tiles = append(v.Tiles, tile{Key: "sync", Href: "/sources", Icon: "signal", Value: sync.Label, Label: "Synchronisation",
+		Tone: toneOf("sync", st.Sync.State)})
+	offset := tile{Key: "offset", Href: "#verlauf", Icon: "clock", Value: signedMs(st.Sync.OffsetMS), Label: "Abweichung der Uhr"}
+	if hasWarning(st.Warnings, "offset_high") {
+		offset.Tone = "yellow"
+	}
+	v.Tiles = append(v.Tiles, offset)
+	var list sourceList
+	if h.get(r, "/api/sources", nil, &list) == "" {
+		on, ok := 0, 0
+		for _, s := range list.Items {
+			if s.Enabled {
+				on++
+				if s.State == "ok" {
+					ok++
+				}
+			}
+		}
+		t := tile{Key: "sources", Href: "/sources", Icon: "check", Value: strconv.Itoa(ok) + " von " + strconv.Itoa(on), Label: "Zeitquellen erreichbar"}
+		switch {
+		case on > 0 && ok == on:
+			t.Tone = "green"
+		case ok > 0:
+			t.Tone = "yellow"
+		case on > 0:
+			t.Tone = "red"
+		}
+		v.Tiles = append(v.Tiles, t)
+	}
+	server := badge("server", st.Server.State)
+	v.Tiles = append(v.Tiles, tile{Key: "server", Href: "/settings", Icon: "server", Value: server.Label, Label: "Zeitserver",
+		Tone: toneOf("server", st.Server.State)})
+	var clients clientList
+	if h.get(r, "/api/clients", url.Values{"hours": {"24"}}, &clients) == "" {
+		v.Tiles = append(v.Tiles, tile{Key: "clients", Href: "/clients", Icon: "list", Value: strconv.Itoa(clients.Total), Label: "Clients in 24 Stunden"})
+	}
+
+	for _, a := range []struct {
+		family string
+		addr   *serverAddr
+	}{{"ipv4", st.Server.IPv4}, {"ipv6", st.Server.IPv6}} {
+		if a.addr == nil || a.addr.Address == "" {
+			continue
+		}
+		av := addrView{Family: a.family, Address: a.addr.Address, State: "nicht vorhanden", Tone: "red", Error: a.addr.Error}
+		switch {
+		case a.addr.Listening:
+			av.State, av.Tone = "antwortet", "green"
+		case a.addr.Present:
+			av.State = "antwortet nicht"
+		}
+		v.Addresses = append(v.Addresses, av)
+	}
+
+	v.Range = makeRange("Zeitraum", "bereich", ranges, rg)
 	var s stats
 	if v.StatsError = h.get(r, "/api/stats", url.Values{"range": {rg}}, &s); v.StatsError == "" && len(s.Offset) > 0 {
 		v.HasOffsets = true
@@ -118,9 +242,12 @@ type sourceRow struct {
 	Servers []serverRow
 }
 
+// serverRow: a server of a source; the *Sort values are what the table sorts by (data-value).
 type serverRow struct {
-	S     liveServer
-	State stateLabel
+	S                                liveServer
+	State                            stateLabel
+	Reached, ReachPct                int
+	OffsetSort, LastRxSort, PollSort string
 }
 
 type sourcesView struct {
@@ -144,6 +271,15 @@ func sourceLabel(s source, presets map[string]preset) string {
 		return s.Preset
 	}
 	return s.Address
+}
+
+// sortNum: a number for data-value in thousandths, "" without one (sorts first). Whole numbers,
+// because the table sorts text with numeric collation, which reads "0.5" as less than "0.45".
+func sortNum(v *float64) string {
+	if v == nil {
+		return ""
+	}
+	return strconv.FormatInt(int64(math.Round(*v*1000)), 10)
 }
 
 func (h *Handler) sources(r *http.Request) (string, string, any) {
@@ -183,7 +319,19 @@ func (h *Handler) sources(r *http.Request) (string, string, any) {
 			row.Sub = "Server " + s.Address
 		}
 		for _, x := range s.Servers {
-			row.Servers = append(row.Servers, serverRow{S: x, State: badge("live", x.State)})
+			reached := 0
+			for _, b := range reachBits(x.Reach) {
+				if b {
+					reached++
+				}
+			}
+			sr := serverRow{S: x, State: badge("live", x.State), Reached: reached, ReachPct: reached * 100 / 8,
+				LastRxSort: sortNum(x.LastRxS), PollSort: sortNum(x.PollS)}
+			if x.LastRxS != nil && x.OffsetMS != nil {
+				abs := math.Abs(*x.OffsetMS)
+				sr.OffsetSort = sortNum(&abs)
+			}
+			row.Servers = append(row.Servers, sr)
 		}
 		v.Rows = append(v.Rows, row)
 	}
@@ -192,17 +340,24 @@ func (h *Handler) sources(r *http.Request) (string, string, any) {
 
 // ---------------------------------------------------------------- Clients
 
+type clientRow struct {
+	C            client
+	AddressSort  string
+	IntervalSort string
+}
+
 type clientsView struct {
 	LoadError  string
 	Search     string
-	Ranges     []segment
-	Windows    []segment
+	Range      rangeView
+	Window     rangeView
 	Items      []client
+	Rows       []clientRow
 	Total      int
 	Requests   int64
 	Dropped    int64
 	HasChart   bool
-	Chart      requestsChart
+	Chart      chartData
 	StatsError string
 }
 
@@ -213,15 +368,8 @@ func (h *Handler) clients(r *http.Request) (string, string, any) {
 	if validOption(windows, q.Get("stunden")) {
 		hours = q.Get("stunden")
 	}
-	link := func(hs, x string) string {
-		u := url.Values{"stunden": {hs}, "bereich": {x}}
-		if v.Search != "" {
-			u.Set("suche", v.Search)
-		}
-		return "/clients?" + u.Encode()
-	}
-	v.Ranges = segments(ranges, rg, func(x string) string { return link(hours, x) })
-	v.Windows = segments(windows, hours, func(hs string) string { return link(hs, rg) })
+	v.Range = makeRange("Zeitraum", "bereich", ranges, rg)
+	v.Window = makeRange("Zeitraum der Liste", "stunden", windows, hours)
 	query := url.Values{"hours": {hours}}
 	if v.Search != "" {
 		query.Set("search", v.Search)
@@ -234,6 +382,7 @@ func (h *Handler) clients(r *http.Request) (string, string, any) {
 	for _, c := range list.Items {
 		v.Requests += c.Requests
 		v.Dropped += c.Dropped
+		v.Rows = append(v.Rows, clientRow{C: c, AddressSort: c.Address, IntervalSort: sortNum(c.IntervalS)})
 	}
 	var s stats
 	if v.StatsError = h.get(r, "/api/stats", url.Values{"range": {rg}}, &s); v.StatsError == "" && len(s.Requests) > 0 {
@@ -264,7 +413,7 @@ func (h *Handler) clientSetup(r *http.Request) (string, string, any) {
 	if s.DNSName != "" {
 		v.Addr = s.DNSName
 	}
-	v.Allow = "–"
+	v.Allow = "—"
 	if len(s.Allow) > 0 {
 		v.Allow = strings.Join(s.Allow, ", ")
 	}
@@ -291,36 +440,72 @@ type settingDef struct {
 // app settings: key → label, help, min, max (Settings::SETTINGS)
 var settingDefs = []settingDef{
 	{"min_sources", "Mindestens erreichbare Quellen", "chrony stellt erst, wenn so viele Quellen übereinstimmen (minsources), 1 bis 5.", 1, 5},
-	{"offset_warn_ms", "Warnung ab Abweichung", "Millisekunden, 1 bis 60000. Gilt für die Uhr des Proxmox-Hosts.", 1, 60000},
-	{"unsync_grace_minutes", "„Nicht synchron“ melden nach", "Minuten ohne Zeitquelle, 1 bis 1440", 1, 1440},
-	{"source_unreachable_minutes", "„Quelle nicht erreichbar“ melden nach", "Minuten ohne Antwort, 5 bis 1440", 5, 1440},
-	{"stats_days", "Statistik aufbewahren", "Tage, 7 bis 365", 7, 365},
+	{"offset_warn_ms", "Warnung ab Abweichung (ms)", "Millisekunden, 1 bis 60000. Gilt für die Uhr des Proxmox-Hosts.", 1, 60000},
+	{"unsync_grace_minutes", "„Nicht synchron“ melden nach (Minuten)", "Minuten ohne Zeitquelle, 1 bis 1440", 1, 1440},
+	{"source_unreachable_minutes", "„Quelle nicht erreichbar“ melden nach (Minuten)", "Minuten ohne Antwort, 5 bis 1440", 5, 1440},
+	{"stats_days", "Statistik aufbewahren (Tage)", "Tage, 7 bis 365", 7, 365},
+}
+
+// serverForm: /api/server as the settings forms show it.
+type serverForm struct {
+	Enabled, RateEnabled, LocalEnabled, Orphan  bool
+	Allow, Deny, Interval, Burst, Leak, Stratum string
+}
+
+type apiServer struct {
+	Enabled   bool     `json:"enabled"`
+	Allow     []string `json:"allow"`
+	Deny      []string `json:"deny"`
+	RateLimit struct {
+		Enabled  bool `json:"enabled"`
+		Interval int  `json:"interval"`
+		Burst    int  `json:"burst"`
+		Leak     int  `json:"leak"`
+	} `json:"ratelimit"`
+	Local struct {
+		Enabled bool `json:"enabled"`
+		Stratum int  `json:"stratum"`
+		Orphan  bool `json:"orphan"`
+	} `json:"local"`
 }
 
 type settingsView struct {
-	LoadError   string
-	Network     network
-	Configured  bool
-	StateCode   string
-	ServerState stateLabel
-	RemoveText  string
-	Wizard      wizardView
-	Server      map[string]any
-	Settings    map[string]any
-	SettingDefs []settingDef
+	LoadError     string
+	Network       network
+	Configured    bool
+	StateCode     string
+	ServerState   stateLabel
+	RemoveText    string
+	Wizard        wizardView
+	Form          serverForm
+	SettingDefs   []settingDef
+	SettingValues map[string]string
+	ResolveNames  bool
 }
 
 func (h *Handler) settings(r *http.Request) (string, string, any) {
-	v := settingsView{SettingDefs: settingDefs}
-	if v.LoadError = h.get(r, "/api/server", nil, &v.Server); v.LoadError != "" {
+	v := settingsView{SettingDefs: settingDefs, SettingValues: map[string]string{}}
+	var srv apiServer
+	if v.LoadError = h.get(r, "/api/server", nil, &srv); v.LoadError != "" {
 		return "settings", "Einstellungen", v
 	}
-	if v.LoadError = h.get(r, "/api/settings", nil, &v.Settings); v.LoadError != "" {
+	var set map[string]any
+	if v.LoadError = h.get(r, "/api/settings", nil, &set); v.LoadError != "" {
 		return "settings", "Einstellungen", v
 	}
 	if v.LoadError = h.get(r, "/api/network", nil, &v.Network); v.LoadError != "" {
 		return "settings", "Einstellungen", v
 	}
+	itoa := strconv.Itoa
+	v.Form = serverForm{Enabled: srv.Enabled, Allow: strings.Join(srv.Allow, "\n"), Deny: strings.Join(srv.Deny, "\n"),
+		RateEnabled: srv.RateLimit.Enabled, Interval: itoa(srv.RateLimit.Interval), Burst: itoa(srv.RateLimit.Burst), Leak: itoa(srv.RateLimit.Leak),
+		LocalEnabled: srv.Local.Enabled, Stratum: itoa(srv.Local.Stratum), Orphan: srv.Local.Orphan}
+	for _, d := range settingDefs {
+		if f, ok := toFloat(set[d.Key]); ok {
+			v.SettingValues[d.Key] = strconv.FormatFloat(f, 'f', -1, 64)
+		}
+	}
+	v.ResolveNames, _ = set["resolve_client_names"].(bool)
 	var st status
 	if h.get(r, "/api/status", nil, &st) == "" && st.Server.State != "" {
 		v.StateCode = st.Server.State
@@ -332,6 +517,6 @@ func (h *Handler) settings(r *http.Request) (string, string, any) {
 		v.RemoveText += " und nimmt " + v.Network.IPv4 + " wieder von der Schnittstelle"
 	}
 	v.RemoveText += ". Die Uhr wird weiter abgeglichen."
-	v.Wizard = wizardView{Network: v.Network, Submit: "Adresse speichern", Cancel: true, IPModes: ipModes}
+	v.Wizard = makeWizard(v.Network, "Adresse speichern", true)
 	return "settings", "Einstellungen", v
 }

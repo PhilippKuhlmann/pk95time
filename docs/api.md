@@ -41,7 +41,9 @@ every other method needs the session's CSRF token in `X-CSRF-Token`, else `403 {
 oder das Formular veraltet. Bitte die Seite neu laden."}`. A bearer token always works as before; `/core/*` takes
 only the bearer token. The interface itself answers `/`, `/sources`, `/clients`, `/client-setup`, `/settings`,
 `/account`, `/login`, `/logout`, `/login/passkey*`, `/account/*`, `/ui/*` and `/static/*`; without a password these
-paths behave as before (404). Passkeys (`/login/passkey*`, `/account/passkeys*`) follow ui-kit/README.md → "Passkeys"
+paths behave as before (404). With the interface, a browser (`Accept: text/html`) opening any other path outside
+`/api/` and `/core/` gets a German error page in PK95 Design (404); the interface's own errors are pages too (419 for an
+expired form, 429 after too many failed logins, 500). `/api/*` and `/core/*` keep answering JSON. Passkeys (`/login/passkey*`, `/account/passkeys*`) follow ui-kit/README.md → "Passkeys"
 of PK95 Core 1.38.0 and answer `404 {"error": …}` without a usable `PK95_UI_URL`.
 
 The login limit (five failures in 15 minutes) counts per peer address. Only when the peer is in
