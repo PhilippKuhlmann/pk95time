@@ -5,7 +5,10 @@
  *   pk95ui.toast('success' | 'error', text)
  *   pk95ui.confirm({ title, text, button, tone: 'red' | 'blue' })  → Promise<boolean>
  *   pk95ui.chart(element, daten)   zeichnet neu, wenn neue Zahlen da sind
+ *   pk95ui.sort(tabelle, spalte, 'ascending' | 'descending')   sortiert wie ein Klick auf den Spaltenkopf
  *   pk95ui.checkConnection()       wenn eine Anfrage nicht durchkam: prüft und zeigt notfalls den Hinweis
+ *
+ * data-pk-remote an Schalter oder Spaltenkopf: Der Server ändert den Zustand, das Skript lässt ihn stehen.
  */
 (function () {
   'use strict';
@@ -45,7 +48,7 @@
   /* ---- Meldung ---- */
   var toasts;
   function toast(kind, text) {
-    if (!toasts) {
+    if (!toasts || !toasts.isConnected) {
       toasts = make('div', 'pk-toasts');
       document.body.append(toasts);
     }
@@ -102,10 +105,10 @@
     var filter = closest(event, '[data-pk-filter]');
     if (filter) filterTable(filter);
   });
-  document.addEventListener('submit', function (event) {
-    var dialog = closest(event, '.pk-dialog');
-    if (dialog) delete dialog.dataset.dirty;
-  });
+  // Erst das Schließen verwirft den Merker: Lehnt der Server das Speichern ab, fragt der Dialog weiter nach.
+  document.addEventListener('close', function (event) {
+    if (event.target.matches && event.target.matches('.pk-dialog')) delete event.target.dataset.dirty;
+  }, true);
 
   /* ---- Tabelle: suchen und sortieren ---- */
   function filterTable(input) {
@@ -113,23 +116,28 @@
     if (!table) return;
     var words = input.value.trim().toLowerCase();
     var shown = 0;
-    Array.from(table.tBodies[0].rows).forEach(function (row) {
-      row.hidden = words !== '' && !row.textContent.toLowerCase().includes(words);
-      if (!row.hidden) shown++;
+    Array.from(table.tBodies).forEach(function (body) {
+      var hits = 0, head = body.querySelector('.pk-table__group');
+      Array.from(body.rows).forEach(function (row) {
+        if (row === head) return;
+        row.hidden = words !== '' && !row.textContent.toLowerCase().includes(words);
+        if (!row.hidden) hits++;
+      });
+      if (head) head.hidden = !hits; // eine Überschrift ohne Treffer geht mit
+      shown += hits;
     });
     table.dispatchEvent(new CustomEvent('pk-filtered', { bubbles: true, detail: { shown: shown } }));
   }
-  function sortTable(button) {
-    var head = button.closest('th');
-    var body = head.closest('table').tBodies[0];
-    var up = head.getAttribute('aria-sort') !== 'ascending';
-    var index = head.cellIndex;
-    function value(row) { var cell = row.cells[index]; return cell.dataset.value || cell.textContent.trim(); }
-    Array.from(head.parentNode.cells).forEach(function (cell) { cell.removeAttribute('aria-sort'); });
-    head.setAttribute('aria-sort', up ? 'ascending' : 'descending');
-    Array.from(body.rows).sort(function (a, b) {
-      return (up ? 1 : -1) * value(a).localeCompare(value(b), 'de', { numeric: true });
-    }).forEach(function (row) { body.append(row); });
+  function sortTable(table, index, direction) {
+    var up = direction === 'ascending';
+    function value(row) { var cell = row.cells[index]; return cell ? cell.dataset.value || cell.textContent.trim() : ''; }
+    Array.from(table.tHead.rows[0].cells).forEach(function (cell, i) { if (i === index) cell.setAttribute('aria-sort', direction); else cell.removeAttribute('aria-sort'); });
+    // Mit Gruppen sortiert jede für sich, ihre Überschrift bleibt oben
+    Array.from(table.tBodies).forEach(function (body) {
+      Array.from(body.rows).filter(function (row) { return !row.classList.contains('pk-table__group'); }).sort(function (a, b) {
+        return (up ? 1 : -1) * value(a).localeCompare(value(b), 'de', { numeric: true });
+      }).forEach(function (row) { body.append(row); });
+    });
   }
 
   /* ---- Reiter ---- */
@@ -161,8 +169,9 @@
   /* ---- Seitenleiste ---- */
   function toggleMenu(open) {
     var small = matchMedia('(max-width: 1023px)').matches;
-    var name = small ? 'pk-menu-open' : 'pk-menu-collapsed';
-    var on = document.body.classList.toggle(name, open);
+    // Eingeklappt gilt auch für die nächste Seite, theme.js setzt es vor dem Zeichnen.
+    var on = small ? document.body.classList.toggle('pk-menu-open', open) : document.documentElement.classList.toggle('pk-menu-collapsed', open);
+    if (!small) try { localStorage.setItem('menu-eingeklappt', on ? '1' : '0'); } catch (e) { /* gesperrter Speicher */ }
     document.querySelectorAll('[data-pk-menu]').forEach(function (button) { button.setAttribute('aria-expanded', String(small ? on : !on)); });
   }
 
@@ -191,11 +200,12 @@
       hit.dispatchEvent(new CustomEvent('pk-change', { bubbles: true, detail: { value: hit.value || hit.textContent.trim() } }));
     } else if ((hit = closest(event, '.pk-tabs [role="tab"]'))) {
       selectTab(hit);
-    } else if ((hit = closest(event, '.pk-switch'))) {
+    } else if ((hit = closest(event, '.pk-switch:not([data-pk-remote])'))) {
       hit.setAttribute('aria-checked', String(hit.getAttribute('aria-checked') !== 'true'));
       hit.dispatchEvent(new CustomEvent('pk-change', { bubbles: true, detail: { value: hit.getAttribute('aria-checked') === 'true' } }));
-    } else if ((hit = closest(event, '.pk-table th button'))) {
-      sortTable(hit);
+    } else if ((hit = closest(event, '.pk-table th button:not([data-pk-remote])'))) {
+      var column = hit.closest('th');
+      sortTable(column.closest('table'), column.cellIndex, column.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending');
     } else if ((hit = closest(event, '[data-pk-password]'))) {
       var input = hit.parentNode.querySelector('input');
       input.type = input.type === 'password' ? 'text' : 'password';
@@ -221,7 +231,7 @@
   /* ---- Kurzhinweis (data-pk-tip) ---- */
   var tip;
   function tipFor(target, text) {
-    if (!tip) { tip = make('div', 'pk-tip'); tip.setAttribute('role', 'tooltip'); document.body.append(tip); }
+    if (!tip || !tip.isConnected) { tip = make('div', 'pk-tip'); tip.setAttribute('role', 'tooltip'); document.body.append(tip); }
     tip.hidden = false;
     tip.textContent = text;
     raise(tip);
@@ -456,6 +466,8 @@
       Object.defineProperty(control, property, { configurable: true, get: function () { return own.get.call(control); }, set: function (value) { own.set.call(control, value); sync(); } });
     });
   }
+  // Gleicht die Hülle an, wenn die App das Feld auf anderem Weg geändert hat: feld.dispatchEvent(new Event('pk-sync')).
+  function onSync(control, run) { control.addEventListener('pk-sync', function (event) { event.stopPropagation(); run(); }); }
   function fire(control, names) {
     names.forEach(function (name) { control.dispatchEvent(new Event(name, { bubbles: true })); });
   }
@@ -607,7 +619,8 @@
   });
 
   /* ---- Dropdown: jedes <select> auf der Seite. Der Wert bleibt im <select>. ----
-   * Ab zehn Möglichkeiten mit Suche; data-pk-search="ja" oder "nein" legt es fest. */
+   * Ab zehn Möglichkeiten mit Suche; data-pk-search="ja" oder "nein" legt es fest.
+   * data-many: was bei multiple hinter der Zahl steht, zum Beispiel "Gruppen". */
   var comboCount = 0;
   function dropdown(select) {
     var name = nameOf(select, 'Auswahl');
@@ -643,7 +656,7 @@
       var text = button.firstChild;
       var empty = Array.from(select.options).find(function (option) { return option.value === ''; });
       text.className = chosen.length ? '' : 'empty';
-      text.textContent = chosen.length > 1 ? chosen.length + ' ausgewählt' : chosen.length ? chosen[0].textContent : select.dataset.placeholder || (empty && empty.textContent) || 'Bitte wählen';
+      text.textContent = chosen.length > 1 ? chosen.length + ' ' + (select.dataset.many || 'ausgewählt') : chosen.length ? chosen[0].textContent : select.dataset.placeholder || (empty && empty.textContent) || 'Bitte wählen';
       button.disabled = select.disabled; // ein gesperrtes fieldset sperrt den Knopf von selbst
       wrap.hidden = select.hidden;
       mirror(select, button);
@@ -782,6 +795,19 @@
     onReset(select, sync);
     new MutationObserver(sync).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'aria-invalid', 'aria-describedby', 'selected'] });
     watch(select, ['value', 'selectedIndex'], sync);
+    // Bibliotheken wie Alpine wählen die Möglichkeiten einzeln aus (option.selected = …).
+    var known = new WeakSet(), waiting = false;
+    function later() {
+      if (waiting) return;
+      waiting = true;
+      queueMicrotask(function () { waiting = false; sync(); });
+    }
+    function watchOptions() {
+      Array.from(select.options).forEach(function (option) { if (!known.has(option)) { known.add(option); watch(option, ['selected'], later); } });
+    }
+    new MutationObserver(watchOptions).observe(select, { childList: true, subtree: true });
+    watchOptions();
+    onSync(select, sync);
     sync();
     if (focused) button.focus();
   }
@@ -911,6 +937,7 @@
     onReset(input, function () { sync(true); });
     new MutationObserver(sync).observe(input, { attributes: true, attributeFilter: ['disabled', 'readonly', 'required', 'hidden', 'value', 'aria-invalid', 'aria-describedby'] });
     watch(input, ['value', 'valueAsDate', 'valueAsNumber'], sync);
+    onSync(input, sync);
     sync(true);
     if (focused) text.focus();
   }
@@ -1093,6 +1120,7 @@
       if (input.disabled || input.readOnly) stop();
     }
     new MutationObserver(sync).observe(input, { attributes: true, attributeFilter: ['disabled', 'readonly', 'hidden'] });
+    onSync(input, sync);
     sync();
     if (focused) input.focus();
   }
@@ -1230,7 +1258,7 @@
     fetch(SELF, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(5000) }).then(function (response) { return response.status < 500; }).catch(function () { return false; }).then(function (there) {
       checking = false;
       if (!there) {
-        if (!lost) {
+        if (!lost || !lost.isConnected) {
           lost = make('div', 'pk-offline', '<span class="pk-spinner"></span><span></span>');
           lost.setAttribute('role', 'status');
           document.body.append(lost);
@@ -1288,6 +1316,42 @@
     tick();
   }
 
+  /* ---- Bereichsleiste: die aktuelle Seite in Sicht holen, am Rand zeigen, dass es weitergeht ---- */
+  function tabbar(bar) {
+    function edges() {
+      var rest = bar.scrollWidth - bar.clientWidth;
+      bar.dataset.more = (bar.scrollLeft > 1 ? 'left ' : '') + (bar.scrollLeft < rest - 1 ? 'right' : '');
+    }
+    var current = bar.querySelector('[aria-current="page"], [aria-pressed="true"]');
+    if (current) bar.scrollLeft += current.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth - current.offsetWidth) / 2;
+    bar.addEventListener('scroll', edges, { passive: true });
+    var size = new ResizeObserver(edges); // auch die Punkte: sie wachsen, wenn die Schrift geladen ist
+    [bar].concat(Array.from(bar.querySelectorAll('a, button'))).forEach(function (one) { size.observe(one); });
+    edges();
+  }
+
+  /* ---- Programmkarten: die Gruppe über der ersten Karte jeder Zeile, auf dem Handy ein Streifen ---- */
+  function cardIndex(root) {
+    function label() {
+      var cells = Array.from(root.querySelectorAll('li')), tops = cells.map(function (cell) { return cell.offsetTop; });
+      cells.forEach(function (cell, i) {
+        var first = !cell.previousElementSibling, row = i === 0 || tops[i] !== tops[i - 1];
+        cell.dataset.pkLabel = first || row ? cell.parentNode.getAttribute('aria-label') || '' : '';
+        cell.toggleAttribute('data-pk-again', !first && row);
+        cell.toggleAttribute('data-pk-end', i === cells.length - 1 || tops[i] !== tops[i + 1]);
+        var card = cell.querySelector('.pk-index__card'), name = card && card.querySelector('b');
+        if (!name) return;
+        if (name.scrollWidth > name.clientWidth) card.dataset.pkTip = name.textContent; // abgeschnitten: der ganze Name als Kurzhinweis
+        else delete card.dataset.pkTip;
+      });
+    }
+    new ResizeObserver(label).observe(root);
+    new MutationObserver(label).observe(root, { childList: true, subtree: true });
+    if (document.fonts) document.fonts.ready.then(label); // mit der richtigen Schrift ist der Name breiter
+    label();
+    tabbar(root);
+  }
+
   /* ---- Bausteine, die das Skript aufbaut, auch in später eingefügtem HTML ---- */
   var built = new WeakSet();
   function each(node, selector, run) {
@@ -1306,6 +1370,9 @@
     each(node, '.pk textarea', textArea);
     each(node, '.pk-secret[data-state]', function (root) { setSecret(root, root.dataset.state); });
     each(node, 'details[data-pk-remember]', recall);
+    each(node, '.pk-tabbar', tabbar);
+    each(node, '.pk-index', cardIndex);
+    each(node, '[data-pk-menu]', function (button) { button.setAttribute('aria-expanded', String(!matchMedia('(max-width: 1023px)').matches && !document.documentElement.classList.contains('pk-menu-collapsed'))); });
     each(node, '[data-pk-wait]', countdown);
     each(node, '[data-pk-retry]', retry);
   }
@@ -1314,7 +1381,7 @@
     changes.forEach(function (change) {
       change.addedNodes.forEach(function (node) { if (node.nodeType === 1 && node.isConnected) build(node); });
     });
-  }).observe(document.body, { childList: true, subtree: true });
+  }).observe(document.documentElement, { childList: true, subtree: true }); // auch wenn eine App den ganzen body tauscht
 
-  window.pk95ui = { toast: toast, confirm: confirm, chart: chart, checkConnection: checkConnection };
+  window.pk95ui = { toast: toast, confirm: confirm, chart: chart, sort: sortTable, checkConnection: checkConnection };
 })();
