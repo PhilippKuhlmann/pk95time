@@ -294,7 +294,7 @@ func TestPasskeysOffWithoutURL(t *testing.T) {
 		}
 		c, csrf := signedIn(t, base, false)
 		_, page, _ = fetch(t, c, "GET", base+"/account", nil, nil)
-		for _, want := range []string{"<title>Passkeys", `data-passkeys`, "Passkey hinzufügen",
+		for _, want := range []string{"<title>PK95 Time - Passkeys", `data-passkeys`, "Passkey hinzufügen",
 			"Zur Sicherheit: aktuelles Passwort", `href="/account"`} {
 			if !strings.Contains(page, want) {
 				t.Errorf("%q: /account without %s", u, want)
