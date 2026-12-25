@@ -9,7 +9,7 @@
     {{- if $d.LoadError}}
     {{template "load-error" $d.LoadError}}
     {{- else}}
-    <div class="pk-stack" style="max-width: 780px">
+    <div class="pk-stack">
         <section class="pk-panel" data-section="network">
             <div class="pk-panel__head"><h2 class="pk-panel__title">Netzwerk</h2>{{if $d.StateCode}}<span class="pk-badge {{$d.ServerState.Tone}}" data-server-state="{{$d.StateCode}}">{{$d.ServerState.Label}}</span>{{end}}</div>
             <p class="pk-muted">Die eigene Adresse, auf der PK95 Time NTP beantwortet. Ändern startet chronyd neu: ein paar Sekunden ohne Antworten.</p>
