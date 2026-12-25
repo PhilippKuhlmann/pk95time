@@ -8,6 +8,10 @@ window.pk95ApplyTheme = function () {
   var dark = stored === 'dark' || (stored !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.classList.toggle('dark', dark);
   document.documentElement.classList.toggle('light', !dark);
+  // Eingeklappte Seitenleiste, gemerkt von pk95-ui.js
+  var folded = false;
+  try { folded = localStorage.getItem('menu-eingeklappt') === '1'; } catch (e) { /* gesperrter Speicher */ }
+  document.documentElement.classList.toggle('pk-menu-collapsed', folded);
 };
 window.pk95ApplyTheme();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', window.pk95ApplyTheme);
